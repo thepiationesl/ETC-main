@@ -1,0 +1,1 @@
+{"adminList":[],"alertFrequency":180,"botList":[],"dataMaximumLength":32768,"level":{"admin":4,"bot":3,"guest":0,"member":2,"root":10,"user":1},"logLevel":0,"memberList":[],"rateLimiter":{"globalTimeRange":10000,"halfScoreTime":30000,"limit":26},"rootPasscode":"","salts":{"auth":"","bot":"","client":"","trip":""},"sitePolicy":{},"version":"2.0.0-beta"}

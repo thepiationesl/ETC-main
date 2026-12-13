@@ -1,4 +1,5 @@
 # Logs
+logs/
 logs/*
 
 # Dependency directories
@@ -10,3 +11,9 @@ package-lock.json
 .idea
 
 # Security
+# Real app config contains secrets (rootPasscode, salts); only the
+# config/config.example.json template is tracked.
+config/config.json
+
+# Temporary module-loading directories (legacy in-tree location)
+.temp-*/

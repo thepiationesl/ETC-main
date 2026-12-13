@@ -1,18 +1,1 @@
-{
-  "projectName": "CSC-backend",
-  "port": 52764,
-  "baseDir": "",
-  "hazel": {
-    "debuggingMode": true,
-    "moduleDirs": {
-      "initsDir": "/init",
-      "functionsDir": "/src",
-      "staticDir": "/boot.js"
-    }
-  },
-  "logDir": "./logs",
-  "behindReverseProxy": false,
-  "wsHeartbeatInterval": 16000,
-  "appConfigDir": "/config/config.json",
-  "allowCIDRlistDir": "/config/allow.txt"
-}
+{"allowCIDRlistDir":"/config/allow.txt","appConfigDir":"/config/config.json","baseDir":"","behindReverseProxy":false,"hazel":{"debuggingMode":false,"moduleDirs":{"functionsDir":"/src","initsDir":"/init","staticDir":"/boot.js"}},"host":"127.0.0.1","logDir":"./logs","port":52764,"projectName":"CSC-backend","wsHeartbeatInterval":16000}
