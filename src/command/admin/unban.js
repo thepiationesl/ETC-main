@@ -1,13 +1,25 @@
 // 解封某个 IP 地址
+import { isIP } from 'node:net';
+
+// 把 ::ffff:1.2.3.4 形式的 IPv4 映射地址归一化为 1.2.3.4，便于比较
+function normalizeIP(ip) {
+  if (typeof ip == 'string' && ip.toLowerCase().startsWith('::ffff:') && isIP(ip.slice(7)) == 4) {
+    return ip.slice(7);
+  }
+  return ip;
+}
+
 export async function run(hazel, core, hold, socket, data) {
+  let normalizedAddress = normalizeIP(data.address);
+
   // 如果该 IP 地址不在封禁列表中
-  if (!hold.bannedIPlist.includes(data.address)) {
+  if (!hold.bannedIPlist.some((bannedIp) => normalizeIP(bannedIp) == normalizedAddress)) {
     core.replyMalformedCommand(socket);
     return;
   }
 
-  // 解封该 IP 地址
-  core.removeFromArray(hold.bannedIPlist, data.address);
+  // 解封该 IP 地址（删全部匹配项，包括重复项与 ::ffff: 前缀形式）
+  hold.bannedIPlist = hold.bannedIPlist.filter((bannedIp) => normalizeIP(bannedIp) != normalizedAddress);
 
   // 通知全部管理员
   core.broadcastInfo(

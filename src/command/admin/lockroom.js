@@ -11,27 +11,35 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
+  let channel = hold.channel.get(targetChannel);
+  if (!channel) {
+    core.replyMalformedCommand(socket);
+    return;
+  }
+
   // 检查房间是否已经被锁定
-  if (hold.channel.get(targetChannel).isLocked) {
+  if (channel.isLocked) {
     core.replyWarn('CHANNEL_ALREADY_LOCKED', '房间已经被锁定', socket);
     return;
   }
 
   // 锁定房间
-  hold.channel.get(targetChannel).isLocked = true;
+  channel.isLocked = true;
 
-  // 踢出全部非成员
+  // 踢出全部非成员（权限低于成员等级者）
   if (lockroomType == 'kick') {
-    core.findSocket({ level: 1 }, hold.channel.get(targetChannel).socketList).forEach((targetSocket) => {
-      core.replyWarn('CHANNEL_LOCKED', '该聊天室暂时不可用，请尝试加入其他聊天室。', targetSocket);
-      targetSocket.close();
+    channel.socketList.forEach((targetSocket) => {
+      if (targetSocket.level < core.config.level.member) {
+        core.replyWarn('CHANNEL_LOCKED', '该聊天室暂时不可用，请尝试加入其他聊天室。', targetSocket);
+        targetSocket.close();
+      }
     });
   }
 
   // 向房间内所有成员广播锁定消息
   core.broadcastInfo(
     'CHANNEL_ARE_LOCKED', '已锁定本聊天室',
-    core.findSocketByLevel(2, hold.channel.get(targetChannel).socketList)
+    core.findSocketByLevel(core.config.level.member, channel.socketList)
   );
 
   // 写入存档
