@@ -1,24 +1,42 @@
-# Logs
-logs/
-logs/*
-
-# Dependency directories
+# Dependencies
 node_modules/
 
-# Customize
-.vscode
-.idea
-
-# Security
-# Real app config contains secrets (rootPasscode, salts); only the
-# config/config.example.json template is tracked.
-config/config.json
-
-# Temporary module-loading directories (legacy in-tree location)
-.temp-*/
-
-# Secrets / temp config writes
-.env*
-!.env.example
-config/*.tmp-*
+# Logs and chat archives (logDir may be moved; rotation appends ".1")
+logs/
+*.log
+*.log.txt
+*.log.txt.1
 *.archive.txt
+*.archive.txt.1
+
+# Secrets and real configs
+# The real app config contains secrets (rootPasscode, salts); only the
+# config/config.example.json template is tracked. The config/*.json rule
+# also covers alternate ETC_APP_CONFIG files kept under config/.
+config/*.json
+!config/config.example.json
+config/*.tmp-*
+config/*.bak
+.env
+.env.*
+!.env.example
+secrets.env
+*.pem
+*.key
+
+# Temporary files
+.temp-*/
+*.tmp
+*.swp
+*.swo
+*~
+
+# Test / coverage output
+coverage/
+.nyc_output/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
