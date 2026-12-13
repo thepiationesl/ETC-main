@@ -31,6 +31,30 @@ function isReservedTrip(core, trip) {
   return RESERVED_TRIPS.has(trip);
 }
 
+function listIncludes(list, trip) {
+  return Array.isArray(list) && list.includes(trip);
+}
+
+// 盐指纹：join 时记到 socket 上，配置热重载/reload 后由
+// core.recalibrateSessions（init/ws/session-recalibrate.js）比对，
+// 盐轮换则旧会话 SESSION_EXPIRED。算法 sha256(salts.trip+'\0'+salts.auth)
+// hex，须与校准侧保持一致。
+function saltFingerprint(core) {
+  const salts = (core.config && core.config.salts) || {};
+  if (typeof salts.trip !== 'string' || typeof salts.auth !== 'string') {
+    return null;
+  }
+  return createHash('sha256').update(salts.trip + '\0' + salts.auth, 'utf8').digest('hex');
+}
+
+// clientName 净化：剥除 []()（防 markdown 链接伪装，如
+// [十字街网页版](https://crosst.chat/)）与控制/双向/零宽字符
+// （防换行伪造、终端转义与双向文本欺骗）。净化后才做官方关键字
+// 检查与展示，'十[字]街' 这类拼接也躲不过关键字检查。
+function sanitizeClientName(name) {
+  return name.replace(/[\[\]()\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
+}
+
 export async function run(hazel, core, hold, socket, data) {
   // 频率限制器计数
   core.checkAddress(socket.remoteAddress, 6);
@@ -137,9 +161,15 @@ export async function run(hazel, core, hold, socket, data) {
 
     // 如果用户提供了密码，则使用密码生成 trip
     if (typeof data.password == 'string') {
-      // 空密码或过短密码不予注册 trip（空密码等于公开身份）
-      if (data.password.length < 4) {
-        core.replyWarn('PASSWORD_TOO_SHORT', '密码至少需要 4 个字符；如果不想使用 trip，请不要填写密码。', socket);
+      // 空密码或过短密码不予注册 trip（空密码等于公开身份）；
+      // 过长密码同样拒绝，避免超长输入进 HMAC 做无谓计算。
+      if (data.password.length < 8) {
+        core.replyWarn('PASSWORD_TOO_SHORT', '密码至少需要 8 个字符；如果不想使用 trip，请不要填写密码。', socket);
+        socket.close();
+        return;
+      }
+      if (data.password.length > 256) {
+        core.replyWarn('PASSWORD_TOO_LONG', '密码不能超过 256 个字符。', socket);
         socket.close();
         return;
       }
@@ -153,48 +183,65 @@ export async function run(hazel, core, hold, socket, data) {
     }
   }
 
-  // 判断用户是否为成员 / 管理员
+  // 判断用户是否为管理员 / 机器人 / 成员（优先级 admin > bot > member，
+  // 与 session-recalibrate 的重算口径一致）
   if (typeof userInfo.trip == 'string') {
-    if ( core.config.adminList.includes(userInfo.trip)) {
+    if (listIncludes(core.config.adminList, userInfo.trip)) {
       userInfo.permission = 'ADMIN';
       userInfo.level = core.config.level.admin;
-    } else if (core.config.memberList.includes(userInfo.trip)) {
+    } else if (listIncludes(core.config.botList, userInfo.trip)) {
+      userInfo.permission = 'BOT';
+      userInfo.level = core.config.level.bot;
+    } else if (listIncludes(core.config.memberList, userInfo.trip)) {
       userInfo.permission = 'MEMBER';
       userInfo.level = core.config.level.member;
     }
   }
 
-  // 验证客户端名称的相关内容
+  // trip 封禁名单：hold.bannedTrips 由 boot.js 初始化为 Set（包 C），
+  // 这里防御性判断存在性——名单未就绪时不误伤正常 join。
+  // 身份判定后、进房前检查，命中直接拒绝并断开。
+  if (typeof userInfo.trip == 'string' && hold.bannedTrips &&
+      ((typeof hold.bannedTrips.has == 'function' && hold.bannedTrips.has(userInfo.trip)) ||
+       (Array.isArray(hold.bannedTrips) && hold.bannedTrips.includes(userInfo.trip)))) {
+    core.archive('BAN', null, socket.remoteAddress + ' banned-trip [' + userInfo.trip + ']' + userInfo.nick + ' ' + data.channel);
+    core.replyWarn('BANNED', '您已经被全域封禁，如果您对此有任何疑问，请联系管理员。', socket);
+    socket.close();
+    return;
+  }
+
+  // 验证客户端名称的相关内容。没有免 key 豁免：任何含官方关键字的
+  // 名称（含曾经的 '[十字街网页版](https://crosst.chat/)' 精确字符串）
+  // 都必须带合法 clientKey，否则 cName 保持 'null'。
+  // clientKey 派生已迁 HMAC-SHA256（key=salts.client, msg=净化后名称，
+  // 标准 base64 前 32 字符），旧 sha256(名称+盐) 派生的 clientKey 失效，
+  // 官方客户端需按新算法重新签发。
   let cName = 'null';
-  if (typeof data.clientName == 'string') {
-    // 最常用的十字街网页版直接通过，加快速度
-    if (data.clientName === '[十字街网页版](https://crosst.chat/)') {
-      cName = data.clientName;
-    } else {
-      if ((() => {
-        // 如果客户端名称中存在换行，直接返回 false
-        if (data.clientName.indexOf('\r') !== -1 || data.clientName.indexOf('\n') !== -1) { return false; }
-
-        // 如果客户端名称超过 64 个字符，返回 false
-        if (data.clientName.length > 64) { return false; }
-
-        // 如果客户端名称中含有暗示为官方客户端的关键字，则需要验证 key
-        let forbiddenName = ['十字街', '官方'];
-        for (let item of forbiddenName) {
-          if (data.clientName.indexOf(item) !== -1) {
-            // 如果 key 不合规，返回 false
-            if (!/^[a-zA-Z0-9+/]{32}$/.test(data.clientKey)) { return false; }
-            // 验证 key
-            const hash = createHash('sha256');
-            hash.update(data.clientName + core.config.salts.client);
-            return hash.digest('base64').slice(0, 32) === data.clientKey;
-          }
+  if (typeof data.clientName == 'string' && data.clientName.length <= 64) {
+    const sanitizedClientName = sanitizeClientName(data.clientName);
+    if (sanitizedClientName.length > 0 && (() => {
+      // 如果客户端名称中含有暗示为官方客户端的关键字，则需要验证 key
+      let forbiddenName = ['十字街', '官方'];
+      for (let item of forbiddenName) {
+        if (sanitizedClientName.indexOf(item) !== -1) {
+          // 如果 key 不合规，返回 false
+          if (typeof data.clientKey != 'string' ||
+              !/^[a-zA-Z0-9+/]{32}$/.test(data.clientKey)) { return false; }
+          // 验证 key（恒定时间比较）
+          const expected = Buffer.from(
+            createHmac('sha256', core.config.salts.client)
+              .update(sanitizedClientName, 'utf8')
+              .digest('base64')
+              .slice(0, 32),
+            'utf8');
+          const provided = Buffer.from(data.clientKey, 'utf8');
+          return expected.length === provided.length && timingSafeEqual(expected, provided);
         }
-        // 如果客户端名称中没有暗示为官方客户端的关键字，则不需要验证 key
-        return true;
-      })()) {
-        cName = data.clientName;
       }
+      // 如果客户端名称中没有暗示为官方客户端的关键字，则不需要验证 key
+      return true;
+    })()) {
+      cName = sanitizedClientName;
     }
   }
 
@@ -243,8 +290,20 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
-  // 全部校验通过，此时才创建新房间
+  // 全部校验通过，此时才创建新房间。房间数有显式上限
+  // （mainConfig.maxChannels，缺失/非法时 1000），防止批量建房
+  // 把 hold.channel 撑爆；建新房额外计频率分，抬高刷房成本。
   if (!existingChannel) {
+    const mainConfig = hazel.mainConfig || {};
+    const maxChannels = (Number.isFinite(mainConfig.maxChannels) && mainConfig.maxChannels >= 1)
+      ? Math.floor(mainConfig.maxChannels)
+      : 1000;
+    if (hold.channel.size >= maxChannels) {
+      core.replyWarn('CHANNEL_LIMIT', '聊天室数量已达上限，暂时无法创建新的聊天室，请加入已有聊天室或稍后再试。', socket);
+      socket.close();
+      return;
+    }
+    core.checkAddress(socket.remoteAddress, 10);
     hold.channel.set(data.channel, {
       isLocked: false,
       lastActive: Date.now(),
@@ -305,6 +364,12 @@ export async function run(hazel, core, hold, socket, data) {
   socket.channel = data.channel;
   socket.isInvisible = userInfo.isInvisible;
   socket.color = userInfo.color;
+  // 记盐指纹供会话校准比对；清掉任何残留的 root/过期标记，
+  // 新 join 的会话身份只由本次判定决定。
+  socket.__etcSaltFingerprint = saltFingerprint(core);
+  delete socket.__etcRootFingerprint;
+  delete socket.tripBeforeElevate;
+  delete socket.__etcSessionExpired;
 
   // 将 socket 对象添加到聊天室的 socketList 中
   channel.socketList.add(socket);
