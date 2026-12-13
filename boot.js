@@ -1,5 +1,6 @@
 import { WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
+import { BlockList } from 'node:net';
 
 // 监听失败类错误码：这类错误说明服务根本没起来，直接退出而不是带病运行
 const LISTEN_ERROR_CODES = new Set(['EADDRINUSE', 'EACCES', 'EADDRNOTAVAIL', 'EINVAL']);
@@ -132,17 +133,22 @@ export default async function (hazel, core, hold) {
     hold.connectionCountTotal = 0;
   }
 
-  // CIDR 列表（allow 列表每次启动从文件重读；deny 列表保留既有内容）
-  hold.allowCIDRlist = [];
-  if (!Array.isArray(hold.denyCIDRlist)) { hold.denyCIDRlist = []; }
+  // CIDR 列表（allow 列表每次启动从文件重读；deny 列表保留既有内容）。
+  // 形状为 node:net BlockList（支持 IPv4/IPv6）；instanceof 判断保证
+  // 热重载时不把既有 deny 列表清空（旧数组形状由 address-checker 迁移）。
+  if (!(hold.allowCIDRlist instanceof BlockList)) { hold.allowCIDRlist = new BlockList(); }
+  if (!(hold.denyCIDRlist instanceof BlockList)) { hold.denyCIDRlist = new BlockList(); }
   // allow.txt 缺失/不可读时 loadAllowCIDR 会抛明确错误，在监听前就失败退出
   core.loadAllowCIDR();
 
-  // 添加本机回环地址到允许列表
+  // 添加本机回环地址到允许列表（IPv4 与 IPv6 各一份）
   core.allowCIDR('127.0.0.1/24');
+  core.allowCIDR('::1/128');
 
   // 封禁的 IP 列表
   if (!Array.isArray(hold.bannedIPlist)) { hold.bannedIPlist = []; }
+  // 封禁的识别码（trip）集合：有 trip 的用户按 trip 封禁，匿名才封 IP
+  if (!(hold.bannedTrips instanceof Set)) { hold.bannedTrips = new Set(); }
 
   // CIDR 检查规则
   if (typeof hold.checkCIDRglobal !== 'boolean') { hold.checkCIDRglobal = false; }
@@ -152,8 +158,10 @@ export default async function (hazel, core, hold) {
   if (!(hold.channel instanceof Map)) { hold.channel = new Map(); }
   if (typeof hold.lockAllChannels !== 'boolean') { hold.lockAllChannels = false; }
 
-  // 禁言时间列表
+  // 禁言时间列表（IP -> 解禁时间戳）
   if (!(hold.muteUntil instanceof Map)) { hold.muteUntil = new Map(); }
+  // 按识别码（trip）禁言的时间列表（trip -> 解禁时间戳）
+  if (!(hold.mutedTrips instanceof Map)) { hold.mutedTrips = new Map(); }
 
   // 保存服务器启动时间，上次重读时间
   hold.startTime = Date.now();

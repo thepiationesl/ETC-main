@@ -45,8 +45,14 @@ export async function run(hazel, core, hold, socket,) {
   core.archive('SAS', socket, '');
 }
 
-// 用户使用 /stats 命令查看服务器状态
-export async function execByChat(hazel, core, hold, socket,) {
+// 用户使用 /stats 命令查看服务器状态。
+// 无参命令：斜杠形式必须与 '/stats' 严格相等，
+// 带任何多余字符（含尾随空格）都拒绝，防误触/误解析。
+export async function execByChat(hazel, core, hold, socket, line) {
+  if (line !== '/stats') {
+    core.replyMalformedCommand(socket);
+    return;
+  }
   await run(hazel, core, hold, socket);
 }
 

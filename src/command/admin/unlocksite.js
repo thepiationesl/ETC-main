@@ -19,8 +19,14 @@ export async function run(hazel, core, hold, socket, data) {
   core.archive('ULS', socket, '');
 }
 
-// 通过 /unlocksite 命令解锁全部房间
+// 通过 /unlocksite 命令解锁全部房间。
+// 无参命令：斜杠形式必须与 '/unlocksite' 严格相等，
+// 带任何多余字符（含尾随空格）都拒绝，防误触/误解析。
 export async function execByChat(hazel, core, hold, socket, line) {
+  if (line !== '/unlocksite') {
+    core.replyMalformedCommand(socket);
+    return;
+  }
   await run(hazel, core, hold, socket);
 }
 
