@@ -70,8 +70,8 @@ export async function run(hazel, core, hold, socket, data) {
   // 保存到“上一次私聊”中
   socket.lastWhisperFrom = targetSocket.nick;
 
-  // 写入存档
-  core.archive('WHI', socket, '-> ' + targetSocket.nick + ' ' + data.text);
+  // 写入存档：私聊只记元数据，不存正文
+  core.archive('WHI', socket, 'from=' + socket.nick + ' to=' + targetSocket.nick + ' channel=' + socket.channel);
 }
 
 export const name = 'whisper';
