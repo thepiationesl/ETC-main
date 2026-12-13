@@ -43,7 +43,7 @@ export async function run(hazel, core, hold, socket, data) {
   }
 
   // 发送邀请
-  core.replyInfo('INVITE', socket.nick + ' 邀请您加入 ?' + data.channel + ' 聊天室。', targetSocket, { nick: data.nick, channel: data.channel });
+  core.replyInfo('INVITE', socket.nick + ' 邀请您加入 ?' + data.channel + ' 聊天室。', targetSocket, { nick: socket.nick, target: data.nick, channel: data.channel });
   core.replyInfo('INVITE_SENT', '您邀请了 ' + data.nick + ' 加入 ?' + data.channel + ' 聊天室。', socket, { channel: data.channel });
 
   // 记录 stats

@@ -18,6 +18,13 @@ export async function run(hazel, core, hold, socket, data) {
   // 按理说，目标用户只有一个
   [targetSocket] = targetSocket;
 
+  // 禁止踢 root（level>=10），避免同 trip 的 root 互相踢下线
+  if ((targetSocket.level || 0) >= 10) {
+    core.replyWarn('KICKME_FORBIDDEN', '不能断开 root 用户的连接；如该连接确已失效，请联系管理员处理。', socket);
+    core.archive('KME', socket, data.nick);
+    return;
+  }
+
   // 如果目标用户是的 IP 或者 tripcode 与自己相同
   if ((() => {
     if (targetSocket.remoteAddress === socket.remoteAddress) { return true; }
@@ -28,7 +35,7 @@ export async function run(hazel, core, hold, socket, data) {
   })()) {
     // 踢自己出去
     core.replyInfo('KICKED_BY_SELF', '您已经被您自己断开连接，如果不是您自己执行的操作，请重新加入并通知管理员。', targetSocket);
-    core.replyInfo('KICKED', '已将 ' + targetSocket.nick + ' 断开连接。', socket, { nick: socket.nick });
+    core.replyInfo('KICKED', '已将 ' + targetSocket.nick + ' 断开连接。', socket, { nick: targetSocket.nick });
     targetSocket.terminate();
   } else {
     core.replyWarn('KICKME_FAILED', '您指定的用户可能不是您自己。', socket);

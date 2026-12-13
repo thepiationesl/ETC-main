@@ -1,19 +1,58 @@
 // 用于处理用户加入房间的请求
-import { createHash } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
+
+// 身份派生（HMAC-SHA256，输入统一 utf8）：
+//   trip = HMAC(key=salts.trip, msg=password) 标准 base64 前 6 字符
+//          （字符集与 verifyTrip 的 [a-zA-Z0-9+/]{6} 自洽）
+//   key  = HMAC(key=salts.auth, msg=trip) 标准 base64 前 32 字符
+// 兼容性影响：旧算法（sha256 拼接、且 auth 侧误用 base64 输入编码）派生的
+// trip/key 一次性失效；用户需用原密码重新加入以获取新 trip/key，
+// 配置 adminList/memberList 中的旧 trip 也需同步换成新 trip。
+const RESERVED_TRIPS = new Set(['/ROOT/', '/Time/', 'BODCST']);
+
+function deriveTrip(core, password) {
+  return createHmac('sha256', core.config.salts.trip)
+    .update(password, 'utf8')
+    .digest('base64')
+    .slice(0, 6);
+}
+
+function deriveKey(core, trip) {
+  return createHmac('sha256', core.config.salts.auth)
+    .update(trip, 'utf8')
+    .digest('base64')
+    .slice(0, 32);
+}
+
+function isReservedTrip(core, trip) {
+  if (typeof core.isReservedTrip == 'function') {
+    return core.isReservedTrip(trip);
+  }
+  return RESERVED_TRIPS.has(trip);
+}
 
 export async function run(hazel, core, hold, socket, data) {
   // 频率限制器计数
   core.checkAddress(socket.remoteAddress, 6);
 
-  // 如果用户已经加入了聊天室，则不处理
-  if (typeof socket.channel == 'string') { return; }
+  // 如果用户已经加入了聊天室，警告但不断开：
+  // 重复 join 多为客户端重发，断开会把正在聊天的自己踢下线。
+  if (typeof socket.channel == 'string') {
+    core.replyWarn('ALREADY_JOINED', '您已经加入了聊天室，无需重复加入。', socket);
+    return;
+  }
 
   // 如果用户提供了 key，则必须提供 trip，反之亦然
-  if ((typeof data.trip == 'string') ^ (typeof data.key == 'string')) { return; }
+  if ((typeof data.trip == 'string') ^ (typeof data.key == 'string')) {
+    core.replyWarn('TRIP_KEY_INCOMPLETE', '使用 trip 登录时必须同时提供 trip 和 key。', socket);
+    socket.close();
+    return;
+  }
 
   // 检查聊天室名称是否合法
   if (!core.verifyChannel(data.channel)) {
     core.replyWarn('CHANNEL_NAME_INVALID', '聊天室名称应当仅由汉字、字母和数字组成，并不超过 20 个字符。', socket);
+    socket.close();
     return;
   }
 
@@ -22,11 +61,13 @@ export async function run(hazel, core, hold, socket, data) {
     if (hold.checkCIDRchannelList.has(data.channel)) {
       if (hold.checkCIDRchannelList.get(data.channel)) {
         core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、十字街禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫電郵： mail@henrize.kim 詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時十字街對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
+        socket.close();
         return;
       }
     } else {
       if (hold.checkCIDRglobal) {
         core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、十字街禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫電郵： mail@henrize.kim 詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時十字街對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
+        socket.close();
         return;
       }
     }
@@ -43,6 +84,13 @@ export async function run(hazel, core, hold, socket, data) {
 
   // 如果用户提供了 key 和 trip，则使用 key 验证已有的用户信息
   if (typeof data.trip == 'string') {
+    // 保留字 trip 直接拒绝，防止冒充系统消息
+    if (isReservedTrip(core, data.trip)) {
+      core.replyWarn('TRIP_RESERVED', '该 trip 为系统保留标识，不能用于登录。', socket);
+      socket.close();
+      return;
+    }
+
     // 验证 nick、key 和 trip
     if (!(() => {
       // 以下是一个 if 语句里的 IIFE
@@ -53,10 +101,10 @@ export async function run(hazel, core, hold, socket, data) {
       // 检查 key 是否合规
       if (!/^[a-zA-Z0-9+/]{32}$/.test(data.key)) { return false; }
 
-      // 检查 key
-      const hash = createHash('sha256');
-      hash.update(data.trip + core.config.salts.auth, 'base64');
-      return hash.digest('base64').slice(0, 32) === data.key;
+      // 检查 key（恒定时间比较）
+      const expected = Buffer.from(deriveKey(core, data.trip), 'utf8');
+      const provided = Buffer.from(data.key, 'utf8');
+      return expected.length === provided.length && timingSafeEqual(expected, provided);
     })()) {
       // 如果验证失败，则返回错误信息
       core.reply({
@@ -83,9 +131,19 @@ export async function run(hazel, core, hold, socket, data) {
 
     // 如果用户提供了密码，则使用密码生成 trip
     if (typeof data.password == 'string') {
-      const hash = createHash('sha256');
-      hash.update(data.password + core.config.salts.trip);
-      userInfo.trip = hash.digest('base64').slice(0, 6);
+      // 空密码或过短密码不予注册 trip（空密码等于公开身份）
+      if (data.password.length < 4) {
+        core.replyWarn('PASSWORD_TOO_SHORT', '密码至少需要 4 个字符；如果不想使用 trip，请不要填写密码。', socket);
+        socket.close();
+        return;
+      }
+      userInfo.trip = deriveTrip(core, data.password);
+      // 生成的 trip 若撞上系统保留字，提示换密码
+      if (isReservedTrip(core, userInfo.trip)) {
+        core.replyWarn('TRIP_RESERVED', '该密码生成的 trip 为系统保留标识，请换一个密码再试。', socket);
+        socket.close();
+        return;
+      }
     }
   }
 
@@ -134,17 +192,12 @@ export async function run(hazel, core, hold, socket, data) {
     }
   }
 
-  // 检查聊天室对象是否存在，如果不存在则创建
-  if (!hold.channel.has(data.channel)) {
-    hold.channel.set(data.channel, {
-      isLocked: false,
-      lastActive: Date.now(),
-      socketList: new Set(),
-    });
-  }
+  // 先只查已有房间做锁定/重名检查，全部校验通过后才创建新房间，
+  // 避免校验失败时泄漏空房间对象。
+  const existingChannel = hold.channel.get(data.channel);
 
   // 检查聊天室是否被锁定
-  if (hold.channel.get(data.channel).isLocked || hold.lockAllChannels) {
+  if ((existingChannel && existingChannel.isLocked) || hold.lockAllChannels) {
     // 如果用户是成员，则允许进入
     if (userInfo.level < core.config.level.member) {
       core.replyWarn('CHANNEL_LOCKED', '## 非常抱歉，该聊天室已锁定，即暂时禁止非成员进入。\n**可能的原因：**\n\\* 为提供更好的服务体验，十字街的 ?公共聊天室 一般会在深夜（北京时间）锁定。\n\\* 这个聊天室出现了大量且难以控制的违规行为，暂时锁定以维持秩序。\n**您可以尝试：**\n\\* 如果您是成员，请使用您的密码重新加入这个聊天室。\n\\* 暂时使用十字街的其它聊天室。\n\\* 一段时间后再来尝试加入本聊天室。', socket);
@@ -155,11 +208,13 @@ export async function run(hazel, core, hold, socket, data) {
 
   // 生成用户列表
   let channelNicks = [];
-  hold.channel.get(data.channel).socketList.forEach((item) => {
-    if(!item.isInvisible) {
-      channelNicks.push(item.nick);
-    }
-  });
+  if (existingChannel) {
+    existingChannel.socketList.forEach((item) => {
+      if(!item.isInvisible) {
+        channelNicks.push(item.nick);
+      }
+    });
+  }
 
   // 检查用户昵称是否和其他用户重复
   let nickDuplicate = false;
@@ -174,15 +229,24 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
-  // 返回用户列表等信息
-  if (typeof data.password == 'string') {
-    const hash = createHash('sha256');
-    hash.update(userInfo.trip + core.config.salts.auth, 'base64');
+  // 全部校验通过，此时才创建新房间
+  if (!existingChannel) {
+    hold.channel.set(data.channel, {
+      isLocked: false,
+      lastActive: Date.now(),
+      socketList: new Set(),
+    });
+  }
+  const channel = hold.channel.get(data.channel);
+
+  // 返回用户列表等信息；只要有 trip（密码登录或 trip+key 登录）
+  // 都回 trip/key，方便客户端保存/刷新凭据
+  if (typeof userInfo.trip == 'string') {
     core.reply({
       cmd: 'onlineSet',
       nicks: channelNicks,
       trip: userInfo.trip,
-      key: hash.digest('base64').slice(0, 32),
+      key: deriveKey(core, userInfo.trip),
       ver: core.config.version
     }, socket);
   } else {
@@ -203,7 +267,7 @@ export async function run(hazel, core, hold, socket, data) {
       level: userInfo.level,
       client: cName,
       channel: data.channel
-    }, hold.channel.get(data.channel).socketList);
+    }, channel.socketList);
   }
 
   // 保存用户信息
@@ -215,7 +279,7 @@ export async function run(hazel, core, hold, socket, data) {
   socket.isInvisible = userInfo.isInvisible;
 
   // 将 socket 对象添加到聊天室的 socketList 中
-  hold.channel.get(data.channel).socketList.add(socket);
+  channel.socketList.add(socket);
 
   // 记录 stats
   core.increaseState('users-joined');
