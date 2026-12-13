@@ -22,10 +22,21 @@ export async function run(hazel, core, hold) {
     return [];
   }
 
+  // 所有下行消息统一带毫秒时间戳 time：前端 pushMessage 用
+  // new Date(args.time) 显示消息时间（缺省才回退本地时间），
+  // 秒级时间戳会显示成 1970 年。只补缺失的 time，不覆盖调用方已给的值；
+  // 这是纯加字段，旧客户端忽略即可。
+  function stampTime(payload) {
+    if (payload && typeof payload === 'object' && typeof payload.time !== 'number') {
+      payload.time = Date.now();
+    }
+    return payload;
+  }
+
   // 向指定的 socket 发送消息
   core.reply = function (payload, socket) {
     try {
-      return sendRaw(socket, JSON.stringify(payload));
+      return sendRaw(socket, JSON.stringify(stampTime(payload)));
     } catch (error) {
       hazel.emit('error', error, socket);
       return false;
@@ -73,7 +84,7 @@ export async function run(hazel, core, hold) {
   core.broadcast = function (payload, sockets) {
     let text;
     try {
-      text = JSON.stringify(payload);
+      text = JSON.stringify(stampTime(payload));
     } catch (error) {
       hazel.emit('error', error);
       return;

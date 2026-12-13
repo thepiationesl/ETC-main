@@ -35,6 +35,16 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// 下行消息的 time 应为毫秒时间戳（前端 new Date(args.time) 显示）：
+// 必须是 number、量级在毫秒（>1e12，秒级会落到 1970 年）、且接近现在。
+function assertFreshTime(msg, label) {
+  assert(typeof msg.time === 'number',
+    `${label} 应带数字 time，实际：${JSON.stringify(msg.time)}`);
+  assert(msg.time > 1e12, `${label} 的 time 应为毫秒时间戳，实际：${msg.time}`);
+  assert(Math.abs(Date.now() - msg.time) < 60000,
+    `${label} 的 time 应接近当前时间，实际：${msg.time}，现在：${Date.now()}`);
+}
+
 // 探一个当前空闲的 TCP 端口
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -309,6 +319,14 @@ async function runSteps(port) {
     const aliceSet = await alice.waitFor((m) => m.cmd === 'onlineSet', 'alice 的 onlineSet');
     assert(Array.isArray(aliceSet.nicks), 'onlineSet.nicks 应为数组');
     assert(typeof aliceSet.ver === 'string' && aliceSet.ver.length > 0, 'onlineSet 应带 ver');
+    // 自身身份字段：前端由 level/utype 派生 admin/member
+    assert(aliceSet.nick === 'alice', 'onlineSet.nick 应为自身昵称 alice');
+    assert(aliceSet.level === 1 && aliceSet.utype === 'USER',
+      `普通用户 onlineSet 应带 level=1/utype=USER，实际：level=${aliceSet.level} utype=${aliceSet.utype}`);
+    assert(Array.isArray(aliceSet.users)
+      && aliceSet.users.some((u) => u.nick === 'alice' && u.level === 1 && u.utype === 'USER'),
+      `onlineSet.users 应含自身结构化条目，实际：${JSON.stringify(aliceSet.users)}`);
+    assertFreshTime(aliceSet, 'alice 的 onlineSet');
 
     bob = makeClient('bob', port);
     await bob.connect();
@@ -320,12 +338,23 @@ async function runSteps(port) {
       '带 password join 的 onlineSet 应带 trip');
     assert(typeof bobSet.key === 'string' && bobSet.key.length > 0,
       '带 password join 的 onlineSet 应带 key');
+    assert(bobSet.level === 1 && bobSet.utype === 'USER',
+      `bob 的 onlineSet 应带自身 level/utype，实际：level=${bobSet.level} utype=${bobSet.utype}`);
+    assert(Array.isArray(bobSet.users)
+      && bobSet.users.some((u) => u.nick === 'alice' && u.level === 1 && u.utype === 'USER')
+      && bobSet.users.some((u) => u.nick === 'bob' && u.level === 1 && u.utype === 'USER'
+        && typeof u.trip === 'string' && u.trip.trim().length > 0),
+      `bob 的 onlineSet.users 应含 alice/bob 及各自 level/utype，实际：${JSON.stringify(bobSet.users)}`);
+    assertFreshTime(bobSet, 'bob 的 onlineSet');
 
     const add = await alice.waitFor(
       (m) => m.cmd === 'onlineAdd' && m.nick === 'bob',
       'alice 收到 bob 的 onlineAdd',
     );
     assert(add.nick === 'bob', 'onlineAdd.nick 应为 bob');
+    assert(add.level === 1 && add.utype === 'USER',
+      `onlineAdd 应带 level/utype，实际：level=${add.level} utype=${add.utype}`);
+    assertFreshTime(add, 'onlineAdd');
   });
 
   step('alice chat 全房广播，bob 收到', async () => {
@@ -336,6 +365,11 @@ async function runSteps(port) {
       'bob 收到 alice 的 chat 广播',
     );
     assert(msg.text === text, '广播 text 应与发送一致');
+    assert(msg.level === 1 && msg.utype === 'USER',
+      `chat 应带 level/utype，实际：level=${msg.level} utype=${msg.utype}`);
+    assert(msg.member === false && msg.admin === false,
+      '无 trip 的普通用户 chat 也应带 member/admin 布尔字段');
+    assertFreshTime(msg, 'chat 广播');
   });
 
   step('alice whisper bob，bob 收到 type=whisper', async () => {
@@ -346,11 +380,64 @@ async function runSteps(port) {
       'bob 收到 alice 的 whisper',
     );
     assert(msg.from === 'alice', 'whisper.from 应为 alice');
+    assert(msg.to === 'bob' && msg.level === 1 && msg.utype === 'USER',
+      `whisper 应带 to/level/utype，实际：${JSON.stringify(msg)}`);
+    assertFreshTime(msg, 'whisper 接收侧');
+    // 发送侧回显必须带 from=自己，前端靠它抑制自己的提醒音/未读
+    const echo = await alice.waitFor(
+      (m) => m.cmd === 'chat' && m.type === 'whisper' && m.text === text,
+      'alice 收到自己的 whisper 回显',
+    );
+    assert(echo.from === 'alice' && echo.to === 'bob',
+      `whisper 回显应带 from=alice/to=bob，实际：${JSON.stringify(echo)}`);
+    assertFreshTime(echo, 'whisper 回显');
+  });
+
+  step('alice invite bob，bob 收 info/INVITE 带 from 与 extraData.channel', async () => {
+    alice.send({ cmd: 'invite', nick: 'bob' });
+    const msg = await bob.waitFor(
+      (m) => m.cmd === 'info' && m.code === 'INVITE',
+      'bob 收到 INVITE',
+    );
+    // 前端读顶层 from（邀请人）与 extraData.channel（目标频道）
+    assert(msg.from === 'alice', `INVITE 顶层 from 应为 alice，实际：${JSON.stringify(msg)}`);
+    assert(msg.type === 'invite', 'INVITE 应带 type=invite');
+    assert(msg.extraData && msg.extraData.from === 'alice'
+      && msg.extraData.target === 'bob'
+      && typeof msg.extraData.channel === 'string'
+      && msg.extraData.channel.startsWith('Pri_'),
+      `INVITE extraData 应含 from/target/channel，实际：${JSON.stringify(msg.extraData)}`);
+    assertFreshTime(msg, 'INVITE');
+    const sent = await alice.waitFor(
+      (m) => m.cmd === 'info' && m.code === 'INVITE_SENT',
+      'alice 收到 INVITE_SENT',
+    );
+    assert(sent.extraData && sent.extraData.from === 'alice'
+      && sent.extraData.target === 'bob'
+      && sent.extraData.channel === msg.extraData.channel,
+      `INVITE_SENT extraData 应含 from/target/channel，实际：${JSON.stringify(sent.extraData)}`);
+    assertFreshTime(sent, 'INVITE_SENT');
+  });
+
+  step('bob emote（/me），alice 收 info/EMOTE 带 type/from/level', async () => {
+    const text = 'waves ' + randHex(4);
+    bob.send({ cmd: 'me', text });
+    const msg = await alice.waitFor(
+      (m) => m.cmd === 'info' && m.code === 'EMOTE' && m.text === '@bob ' + text,
+      'alice 收到 bob 的 EMOTE',
+    );
+    assert(msg.type === 'emote' && msg.from === 'bob' && msg.nick === 'bob',
+      `EMOTE 应带 type=emote/from/nick，实际：${JSON.stringify(msg)}`);
+    assert(msg.level === 1 && msg.utype === 'USER'
+      && msg.member === false && msg.admin === false,
+      `EMOTE 应带 level/utype/member/admin，实际：${JSON.stringify(msg)}`);
+    assertFreshTime(msg, 'EMOTE');
   });
 
   step('未知 cmd → warn/MALFORMED_COMMAND', async () => {
     bob.send({ cmd: 'definitelyNotACommand' });
-    await bob.waitWarn('MALFORMED_COMMAND');
+    const warn = await bob.waitWarn('MALFORMED_COMMAND');
+    assertFreshTime(warn, 'warn/MALFORMED_COMMAND');
   });
 
   step('系统命令名 heartbeat 作 cmd → MALFORMED_COMMAND 且连接仍可用', async () => {
@@ -398,6 +485,9 @@ async function runSteps(port) {
       'info/PERMISSION_UPDATE',
     );
     assert(info.code === 'PERMISSION_UPDATE', 'elevate 成功应回 PERMISSION_UPDATE');
+    assert(info.extraData && info.extraData.level === 10 && info.extraData.utype === 'ROOT',
+      `PERMISSION_UPDATE extraData 应带新 level/utype，实际：${JSON.stringify(info.extraData)}`);
+    assertFreshTime(info, 'info/PERMISSION_UPDATE');
   });
 
   step('alice(root) mute bob 1 分钟，bob chat → warn/MUTED', async () => {

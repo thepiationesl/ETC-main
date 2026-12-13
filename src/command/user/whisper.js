@@ -48,8 +48,11 @@ export async function run(hazel, core, hold, socket, data) {
     cmd: 'chat',
     type: 'whisper',
     from: socket.nick,
+    to: targetSocket.nick,
     level: socket.level,
     utype: socket.permission,
+    member: (socket.level >= core.config.level.member),
+    admin: (socket.level >= core.config.level.admin),
     nick: '【收到私聊】 ' + socket.nick,
     trip: socket.trip || ' ',
     text: data.text
@@ -59,9 +62,17 @@ export async function run(hazel, core, hold, socket, data) {
   targetSocket.lastWhisperFrom = socket.nick;
 
   // 回复发送成功
+  // 回显必须带 from=自己：前端靠 from===myNick 抑制自己消息的
+  // 提醒音/未读计数，缺了 from 会把自己发的私聊当成新私聊提醒。
   core.reply({
     cmd: 'chat',
     type: 'whisper',
+    from: socket.nick,
+    to: targetSocket.nick,
+    level: socket.level,
+    utype: socket.permission,
+    member: (socket.level >= core.config.level.member),
+    admin: (socket.level >= core.config.level.admin),
     nick: '【发送私聊】 ' + targetSocket.nick,
     trip: targetSocket.trip || ' ',
     text: data.text

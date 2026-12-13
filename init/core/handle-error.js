@@ -51,7 +51,8 @@ export async function run(hazel, core, hold) {
             cmd: 'warn',
             code: 'SERVER_ERROR',
             text: '# dx_xb\n服务器遇到了一个错误，无法执行其应有的功能。\n您可以将错误 ID `#' + id + '` 提交给管理员帮助我们查明情况。',
-            extraData: { id }
+            extraData: { id },
+            time: Date.now()
           }));
         } catch (ignored) { /* 发送失败不影响记日志 */ }
         // 将 socket 信息写入日志

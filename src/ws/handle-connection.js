@@ -95,7 +95,7 @@ export async function run(hazel, core, hold, socket, request) {
     // 检查该地址是否请求频率过高
     if (typeof core.checkAddress === 'function' && core.checkAddress(socket.remoteAddress, 3)) {
       try {
-        socket.send('{"cmd":"warn","code":"RATE_LIMITED","text":"您的操作过于频繁，请稍后再试。"}');
+        socket.send(JSON.stringify({ cmd: 'warn', code: 'RATE_LIMITED', text: '您的操作过于频繁，请稍后再试。', time: Date.now() }));
       } catch (ignored) { /* 忽略 */ }
       socket.terminate();
       return;
@@ -115,7 +115,7 @@ export async function run(hazel, core, hold, socket, request) {
       socket.isDeniedIP;
     if (banned) {
       try {
-        socket.send('{"cmd":"warn","code":"BANNED","text":"您已经被全域封禁，如果您对此有任何疑问，请联系 mail@henrize.kim 。"}');
+        socket.send(JSON.stringify({ cmd: 'warn', code: 'BANNED', text: '您已经被全域封禁，如果您对此有任何疑问，请联系 mail@henrize.kim 。', time: Date.now() }));
       } catch (ignored) { /* 忽略 */ }
       socket.terminate();
       return;

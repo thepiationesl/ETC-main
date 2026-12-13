@@ -56,7 +56,8 @@ export async function run(hazel, core, hold, socket, data) {
     matchSocket.level = core.config.level.admin;
 
     // 向该管理员发送消息
-    core.replyInfo('PERMISSION_UPDATE', '您的权限已更新。', matchSocket);
+    core.replyInfo('PERMISSION_UPDATE', '您的权限已更新。', matchSocket,
+      { level: matchSocket.level, utype: matchSocket.permission });
   });
 
   // 向全部成员广播消息

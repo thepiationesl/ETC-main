@@ -38,7 +38,7 @@ export async function run(hazel, core, hold) {
             core.replyWarn('RATE_LIMITED', '您的操作过于频繁，请稍后再试。', socket);
           } else {
             try {
-              socket.send('{"cmd":"warn","code":"RATE_LIMITED","text":"您的操作过于频繁，请稍后再试。"}');
+              socket.send(JSON.stringify({ cmd: 'warn', code: 'RATE_LIMITED', text: '您的操作过于频繁，请稍后再试。', time: Date.now() }));
             } catch (ignored) { /* 忽略 */ }
           }
         }

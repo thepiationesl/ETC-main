@@ -97,6 +97,8 @@ npm start        # 等价于 node main.js
 | `alertFrequency` | 告警频率相关参数（秒） |
 | `sitePolicy` | 站点策略对象，预留 |
 | `salts.trip` / `salts.auth` / `salts.client` / `salts.bot` | 四把 salt：分别用于 trip 生成、登录 key 校验、客户端名校验、机器人校验。必须全部换成随机值；**更换 salt 会使已发放的 trip/key 全部失效**，上线后不要轻易换 |
+
+> trip/key 派生已改为 HMAC-SHA256（见 `src/command/guest/join.js` 头部注释）：旧算法派生的 trip/key 一次性失效，`adminList` / `memberList` / `botList` 中的旧 trip 也随之失效。升级后用户需用原密码重新加入以获取新 trip/key，部署者需把名单里的旧 trip 同步换成新 trip。这是预期行为，不是 bug。
 | `logLevel` | 日志级别：`0` DEBUG、`1` LOG、`2` WARN、`3` ERROR，只记录不低于该级别的日志 |
 
 ### 环境变量

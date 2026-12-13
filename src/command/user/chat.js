@@ -95,6 +95,8 @@ export async function run(hazel, core, hold, socket, data) {
       nick: socket.nick,
       level: socket.level,
       utype: socket.permission,
+      member: (socket.level >= core.config.level.member),
+      admin: (socket.level >= core.config.level.admin),
       text: data.text
     }, hold.channel.get(socket.channel).socketList);
   }

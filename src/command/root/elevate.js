@@ -29,7 +29,8 @@ export async function run(hazel, core, hold, socket, data) {
   socket.level = core.config.level.root;
 
   // 向该用户发送成功消息
-  core.replyInfo('PERMISSION_UPDATE', '您的权限已更新。', socket);
+  core.replyInfo('PERMISSION_UPDATE', '您的权限已更新。', socket,
+    { level: socket.level, utype: socket.permission });
 
   // 写入存档
   core.archive('ERT', socket, '');

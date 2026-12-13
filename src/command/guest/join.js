@@ -208,10 +208,17 @@ export async function run(hazel, core, hold, socket, data) {
 
   // 生成用户列表
   let channelNicks = [];
+  let channelUsers = [];
   if (existingChannel) {
     existingChannel.socketList.forEach((item) => {
       if(!item.isInvisible) {
         channelNicks.push(item.nick);
+        channelUsers.push({
+          nick: item.nick,
+          trip: item.trip || ' ',
+          level: item.level,
+          utype: item.permission
+        });
       }
     });
   }
@@ -240,22 +247,31 @@ export async function run(hazel, core, hold, socket, data) {
   const channel = hold.channel.get(data.channel);
 
   // 返回用户列表等信息；只要有 trip（密码登录或 trip+key 登录）
-  // 都回 trip/key，方便客户端保存/刷新凭据
+  // 都回 trip/key，方便客户端保存/刷新凭据。
+  // 顶层 nick/channel/level/utype 是加入者自身信息（前端由此派生
+  // admin/member 身份）；users 是含自身在内的全房结构化列表
+  // （每人 nick/trip/level/utype）。旧字段 nicks 保持原义不变：
+  // 只含加入前已在房内的人、不含自身，老客户端照旧可用。
+  const onlineSet = {
+    cmd: 'onlineSet',
+    nicks: channelNicks,
+    users: [...channelUsers, {
+      nick: userInfo.nick,
+      trip: userInfo.trip || ' ',
+      level: userInfo.level,
+      utype: userInfo.permission
+    }],
+    nick: userInfo.nick,
+    channel: data.channel,
+    level: userInfo.level,
+    utype: userInfo.permission,
+    ver: core.config.version
+  };
   if (typeof userInfo.trip == 'string') {
-    core.reply({
-      cmd: 'onlineSet',
-      nicks: channelNicks,
-      trip: userInfo.trip,
-      key: deriveKey(core, userInfo.trip),
-      ver: core.config.version
-    }, socket);
-  } else {
-    core.reply({
-      cmd: 'onlineSet',
-      nicks: channelNicks,
-      ver: core.config.version
-    }, socket);
+    onlineSet.trip = userInfo.trip;
+    onlineSet.key = deriveKey(core, userInfo.trip);
   }
+  core.reply(onlineSet, socket);
 
   // 广播用户上线信息
   if (!userInfo.isInvisible) {

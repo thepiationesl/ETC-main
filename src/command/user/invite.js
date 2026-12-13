@@ -43,8 +43,15 @@ export async function run(hazel, core, hold, socket, data) {
   }
 
   // 发送邀请
-  core.replyInfo('INVITE', socket.nick + ' 邀请您加入 ?' + data.channel + ' 聊天室。', targetSocket, { nick: socket.nick, target: data.nick, channel: data.channel });
-  core.replyInfo('INVITE_SENT', '您邀请了 ' + data.nick + ' 加入 ?' + data.channel + ' 聊天室。', socket, { channel: data.channel });
+  // 前端按 code:INVITE 处理邀请：邀请人读顶层 from（回退 nick），
+  // 频道读 extraData.channel；extraData.from 与顶层 from 同步给出，
+  // 旧的 extraData.nick（发送者）保留不删，兼容已按它取值的客户端。
+  core.replyInfo('INVITE', socket.nick + ' 邀请您加入 ?' + data.channel + ' 聊天室。', targetSocket,
+    { from: socket.nick, nick: socket.nick, target: data.nick, channel: data.channel },
+    { from: socket.nick, type: 'invite' });
+  core.replyInfo('INVITE_SENT', '您邀请了 ' + data.nick + ' 加入 ?' + data.channel + ' 聊天室。', socket,
+    { from: socket.nick, target: data.nick, channel: data.channel },
+    { from: socket.nick });
 
   // 记录 stats
   core.increaseState('invites-sent');

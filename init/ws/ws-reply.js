@@ -7,40 +7,40 @@ export async function run(hazel, core, hold) {
     return extraData !== null && typeof extraData === 'object';
   }
 
-  // 回复提示消息
-  core.replyInfo = function (code, text, socket, extraData) {
+  // fields 是可选的顶层附加字段（如 invite 的 from/type，前端读的是
+  // args.from 而非 extraData.from）。先展开 fields 再写 cmd/code/text/
+  // extraData，保证附加字段永远盖不掉协议骨架字段。
+  function buildPayload(cmd, code, text, extraData, fields) {
+    const payload = (fields !== null && typeof fields === 'object' && !Array.isArray(fields))
+      ? { ...fields }
+      : {};
+    payload.cmd = cmd;
+    payload.code = code;
+    payload.text = text;
     if (hasExtraData(extraData)) {
-      core.reply({ cmd: 'info', code, text, extraData }, socket);
-    } else {
-      core.reply({ cmd: 'info', code, text }, socket);
+      payload.extraData = extraData;
     }
+    return payload;
+  }
+
+  // 回复提示消息
+  core.replyInfo = function (code, text, socket, extraData, fields) {
+    core.reply(buildPayload('info', code, text, extraData, fields), socket);
   }
 
   // 回复警告消息
-  core.replyWarn = function (code, text, socket, extraData) {
-    if (hasExtraData(extraData)) {
-      core.reply({ cmd: 'warn', code, text, extraData }, socket);
-    } else {
-      core.reply({ cmd: 'warn', code, text }, socket);
-    }
+  core.replyWarn = function (code, text, socket, extraData, fields) {
+    core.reply(buildPayload('warn', code, text, extraData, fields), socket);
   }
 
   // 广播提示消息
-  core.broadcastInfo = function (code, text, sockets, extraData) {
-    if (hasExtraData(extraData)) {
-      core.broadcast({ cmd: 'info', code, text, extraData }, sockets);
-    } else {
-      core.broadcast({ cmd: 'info', code, text }, sockets);
-    }
+  core.broadcastInfo = function (code, text, sockets, extraData, fields) {
+    core.broadcast(buildPayload('info', code, text, extraData, fields), sockets);
   }
 
   // 广播警告消息
-  core.broadcastWarn = function (code, text, sockets, extraData) {
-    if (hasExtraData(extraData)) {
-      core.broadcast({ cmd: 'warn', code, text, extraData }, sockets);
-    } else {
-      core.broadcast({ cmd: 'warn', code, text }, sockets);
-    }
+  core.broadcastWarn = function (code, text, sockets, extraData, fields) {
+    core.broadcast(buildPayload('warn', code, text, extraData, fields), sockets);
   }
 
   // 回复“命令格式不正确”的警告消息

@@ -28,6 +28,10 @@ export async function run(hazel, core, hold) {
               core.broadcast({
                 cmd: 'onlineRemove',
                 nick: socket.nick,
+                trip: socket.trip || ' ',
+                level: socket.level,
+                utype: socket.permission,
+                channel: channelName,
               }, channel.socketList);
             } catch (error) {
               hazel.emit('error', error, socket);
