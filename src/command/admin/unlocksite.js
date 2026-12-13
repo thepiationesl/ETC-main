@@ -9,10 +9,10 @@ export async function run(hazel, core, hold, socket, data) {
   // 解锁全部聊天室
   hold.lockAllChannels = false;
 
-  // 向所有成员广播锁定消息
+  // 向所有成员广播解锁消息
   core.broadcastInfo(
     'SITE_ARE_UNLOCKED', '全部聊天室已解锁',
-    core.findSocketByLevel(2)
+    core.findSocketByLevel(core.config.level.member)
   );
 
   // 写入存档
@@ -26,5 +26,5 @@ export async function execByChat(hazel, core, hold, socket, line) {
 
 export const name = 'unlocksite';
 export const requiredLevel = 4;
-export const requiredData = ['type'];
+export const requiredData = [];
 export const moduleType = 'ws-command';

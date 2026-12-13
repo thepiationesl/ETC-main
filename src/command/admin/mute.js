@@ -1,9 +1,13 @@
 // 禁言某用户
+
+// 禁言时长上限（分钟），即 30 天
+const MAX_MUTE_MINS = 43200;
+
 export async function run(hazel, core, hold, socket, data) {
   let muteMins = parseInt(data.mins);
 
   // 如果 mins 不是整数
-  if (muteMins.toString() !== data.mins) {
+  if (Number.isNaN(muteMins) || muteMins.toString() !== data.mins) {
     core.replyMalformedCommand(socket);
     return;
   }
@@ -11,6 +15,12 @@ export async function run(hazel, core, hold, socket, data) {
   // 如果 mins 小于 0
   if (muteMins < 0) {
     core.replyMalformedCommand(socket);
+    return;
+  }
+
+  // 如果 mins 超过上限
+  if (muteMins > MAX_MUTE_MINS) {
+    core.replyWarn('MUTE_TOO_LONG', '禁言时长不能超过 ' + MAX_MUTE_MINS + ' 分钟（30 天）。', socket);
     return;
   }
 
@@ -29,16 +39,27 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
+  // 层级保护：不得禁言权限不低于自己的用户；
+  // 禁言按 IP 生效，同 IP 上只要有权限不低于自己的在线用户（含自己）就拒绝
+  let sameIpSockets = core.findSocketTiny('remoteAddress', targetSocket.remoteAddress);
+  if (targetSocket.level >= socket.level || sameIpSockets.some((sameIpSocket) => sameIpSocket.level >= socket.level)) {
+    core.replyWarn('PERMISSION_DENIED', '越权操作：不能禁言权限不低于您的用户。', socket);
+    return;
+  }
+
   // 记录禁言时间
   hold.muteUntil.set(targetSocket.remoteAddress, Date.now() + (muteMins * 60 * 1000));
 
-  // 通知全部成员
+  // 通知全部管理员
   core.broadcastInfo(
     'MUTE_USER',
     socket.nick + ' 在 ' + socket.channel + ' 禁言了 ' + targetSocket.nick + '，时长 ' + muteMins + ' 分钟，IP 地址 `' + targetSocket.remoteAddress + '`。',
     core.findSocketByLevel(4),
     { from: socket.nick, channel: socket.channel, target: targetSocket.nick, mins: muteMins, address: targetSocket.remoteAddress }
   );
+
+  // 写入存档
+  core.archive('MUT', socket, targetSocket.nick + ' ' + muteMins);
 }
 
 // 使用 /mute <nick> <mins> 命令禁言某用户

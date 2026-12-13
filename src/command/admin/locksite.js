@@ -19,18 +19,20 @@ export async function run(hazel, core, hold, socket, data) {
   // 锁定全部聊天室
   hold.lockAllChannels = true;
 
-  // 踢出全部非成员
+  // 踢出全部非成员（权限低于成员等级者）
   if (lockType == 'kick') {
-    core.findSocketTiny('level', 1 ).forEach((targetSocket) => {
-      core.replyWarn('CHANNEL_LOCKED', '该聊天室暂时不可用，请尝试加入其他聊天室。', targetSocket);
-      targetSocket.close();
+    hold.wsServer.clients.forEach((targetSocket) => {
+      if (targetSocket.level < core.config.level.member) {
+        core.replyWarn('CHANNEL_LOCKED', '该聊天室暂时不可用，请尝试加入其他聊天室。', targetSocket);
+        targetSocket.close();
+      }
     });
   }
 
   // 向所有成员广播锁定消息
   core.broadcastInfo(
     'SITE_ARE_LOCKED', '全部聊天室已锁定',
-    core.findSocketByLevel(2)
+    core.findSocketByLevel(core.config.level.member)
   );
 
   // 写入存档

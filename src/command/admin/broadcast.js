@@ -1,5 +1,11 @@
 // 向在线的所有用户广播消息
 export async function run(hazel, core, hold, socket, data) {
+  // 空广播直接拒绝，不发送也不存档
+  if (typeof data.text != 'string' || data.text.trim().length == 0) {
+    core.replyWarn('BROADCAST_EMPTY', '广播内容不能为空。', socket);
+    return;
+  }
+
   core.broadcast({
     cmd: 'info',
     code: 'BROADCAST',

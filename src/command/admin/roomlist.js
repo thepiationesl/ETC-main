@@ -1,26 +1,48 @@
 // 返回房间以及房间内的用户列表
+
+// 输出长度上限（字符），超出部分截断并注明
+const MAX_ROOMLIST_LENGTH = 8000;
+
 export async function run(hazel, core, hold, socket, data) {
   let result = '';
+  let truncated = false;
 
   // 遍历 hold.channel
-  hold.channel.forEach(({ socketList }, name) => {
+  for (let [channelName, { socketList }] of hold.channel) {
     // 添加一行结果
-    result += `?${name}: `;
-  
-    socketList.forEach((socket) => {
+    result += `?${channelName}: `;
+
+    for (let userSocket of socketList) {
       // 遍历房间内的用户
-      if (typeof socket.trip == 'string') {
+      if (typeof userSocket.trip == 'string') {
         // 如果用户有 trip，添加 trip
-        result += `[${socket.trip}]${socket.nick} `;
+        result += `[${userSocket.trip}]${userSocket.nick} `;
       } else {
         // 如果用户没有 trip，只添加用户名
-        result += `${socket.nick} `;
+        result += `${userSocket.nick} `;
       }
-    });
+
+      // 超过上限就停止拼接，避免生成超长字符串
+      if (result.length > MAX_ROOMLIST_LENGTH) {
+        truncated = true;
+        break;
+      }
+    }
 
     // 添加换行符
     result += '\n';
-  });
+
+    if (truncated || result.length > MAX_ROOMLIST_LENGTH) {
+      truncated = true;
+      break;
+    }
+  }
+
+  // 截断到上限以内并注明（注明文字也计入上限）
+  if (truncated || result.length > MAX_ROOMLIST_LENGTH) {
+    let note = '\n…（列表过长，已截断）';
+    result = result.slice(0, MAX_ROOMLIST_LENGTH - note.length) + note;
+  }
 
   // 回复结果
   core.replyInfo('ROOMLIST', result, socket);
