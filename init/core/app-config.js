@@ -10,7 +10,7 @@
 // final core.config always contains them. The config file path itself can
 // be overridden with ETC_APP_CONFIG (absolute, or relative to baseDir).
 
-import { chmodSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const SALT_ENV_VARS = {
@@ -53,11 +53,40 @@ function loadConfig(configPath, hazel) {
     throw new Error('Cannot read app config file ' + configPath + ': ' + error.message, { cause: error });
   }
 
+  // 配置文件含密钥：权限不是 0600 时警告并尝试收紧（失败只警告，
+  // 不拒绝加载，避免把存量部署卡死在启动期）。
+  try {
+    const mode = statSync(configPath).mode & 0o777;
+    if (mode !== 0o600) {
+      console.warn('WARNING: app config file ' + configPath + ' has permissions ' +
+        mode.toString(8).padStart(3, '0') + ' (expected 600); it contains secrets. ' +
+        'Attempting to chmod 600.');
+      try {
+        chmodSync(configPath, 0o600);
+      } catch (chmodError) {
+        console.warn('WARNING: failed to chmod 600 ' + configPath + ': ' + chmodError.message);
+      }
+    }
+  } catch (ignored) {
+    // stat 失败（文件刚被替换等）不影响后续解析
+  }
+
   let config;
   try {
     config = JSON.parse(raw);
   } catch (error) {
-    throw new Error('App config file ' + configPath + ' is not valid JSON: ' + error.message, { cause: error });
+    // 不透传 JSON 解析错误原文（可能含配置文件内容片段/密钥）：
+    // 只报告路径与出错位置（position / line / column 数字）。
+    const message = (error && error.message) || '';
+    const position = /position (\d+)/.exec(message);
+    const lineColumn = /line (\d+) column (\d+)/.exec(message);
+    let location = '';
+    if (lineColumn) {
+      location = ' at line ' + lineColumn[1] + ' column ' + lineColumn[2];
+    } else if (position) {
+      location = ' at position ' + position[1];
+    }
+    throw new Error('App config file ' + configPath + ' is not valid JSON' + location + '.');
   }
   if (!isPlainObject(config)) {
     throw new Error('App config file ' + configPath + ' must contain a JSON object.');
@@ -112,11 +141,33 @@ function loadConfig(configPath, hazel) {
         problems.push('"level.' + name + '" must be a number');
       }
     }
+    // 等级顺序校验：各命令的 requiredLevel 是写死的数值门槛
+    // （user 1 / member 2 / admin 4 / root 10），level 配置必须与之
+    // 自洽，否则会出现成员够不着成员命令、普通用户越权等问题。
+    // 不满足时拒绝加载（热重载时保留旧配置）。
+    const level = config.level;
+    if (LEVEL_NAMES.every((name) => typeof level[name] === 'number' && Number.isFinite(level[name]))) {
+      const ordered =
+        level.guest < 1 && 1 <= level.user && level.user < 2 &&
+        2 <= level.member && level.member <= level.bot && level.bot < 4 &&
+        4 <= level.admin && level.admin < 10 && 10 <= level.root;
+      if (!ordered) {
+        problems.push('"level" must satisfy guest < 1 <= user < 2 <= member <= bot < 4 <= admin < 10 <= root ' +
+          '(got guest=' + level.guest + ', user=' + level.user + ', member=' + level.member +
+          ', bot=' + level.bot + ', admin=' + level.admin + ', root=' + level.root + ')');
+      }
+    }
   }
 
   for (const name of LIST_NAMES) {
     if (!Array.isArray(config[name])) {
       problems.push('"' + name + '" must be an array');
+    } else {
+      config[name].forEach((entry, index) => {
+        if (typeof entry !== 'string') {
+          problems.push('"' + name + '[' + index + ']" must be a string');
+        }
+      });
     }
   }
 
@@ -155,20 +206,40 @@ function loadConfig(configPath, hazel) {
   }
   if (insecureDefaults.length > 0) {
     const host = (hazel.mainConfig && hazel.mainConfig.host) || '127.0.0.1';
-    const allowed = process.env.ETC_ALLOW_INSECURE_DEFAULTS === '1' && LOOPBACK_HOSTS.includes(host);
+    // behindReverseProxy 时即使绑回环也等于对外暴露（代理转发进来），
+    // 不允许用不安全默认密钥。
+    const behindReverseProxy = !!(hazel.mainConfig && hazel.mainConfig.behindReverseProxy);
+    const allowed = process.env.ETC_ALLOW_INSECURE_DEFAULTS === '1' &&
+      LOOPBACK_HOSTS.includes(host) && !behindReverseProxy;
     if (!allowed) {
       throw new Error(
         'Refusing to start with insecure default secrets in ' + configPath + ': ' + insecureDefaults.join('; ') + '. ' +
         'Set real secrets in the file or via environment variables (ROOT_PASSCODE, TRIP_SALT, AUTH_SALT, CLIENT_SALT, BOT_SALT). ' +
-        'For loopback-only local development you may set ETC_ALLOW_INSECURE_DEFAULTS=1 with host 127.0.0.1, ::1 or localhost.'
+        'For loopback-only local development you may set ETC_ALLOW_INSECURE_DEFAULTS=1 with host 127.0.0.1, ::1 or localhost and behindReverseProxy off.'
       );
     }
     console.warn('================================================================');
     console.warn('WARNING: starting with INSECURE DEFAULT SECRETS because');
-    console.warn('ETC_ALLOW_INSECURE_DEFAULTS=1 and host ' + host + ' is loopback-only.');
+    console.warn('ETC_ALLOW_INSECURE_DEFAULTS=1, host ' + host + ' is loopback-only and behindReverseProxy is off.');
     console.warn('Insecure defaults in use: ' + insecureDefaults.join('; ') + '.');
     console.warn('Do NOT expose this server beyond your own machine.');
     console.warn('================================================================');
+  }
+
+  // 密钥最小长度提醒：<12 字符只警告不拒绝（避免卡死存量部署），
+  // 但短口令/盐可被离线爆破，应尽快更换。只报字段名，不报值。
+  const shortSecrets = [];
+  if (config.rootPasscode.length < 12) {
+    shortSecrets.push('"rootPasscode"');
+  }
+  for (const key of Object.keys(SALT_ENV_VARS)) {
+    if (config.salts[key].length < 12) {
+      shortSecrets.push('"salts.' + key + '"');
+    }
+  }
+  if (shortSecrets.length > 0) {
+    console.warn('WARNING: secret(s) shorter than 12 characters in ' + configPath + ': ' +
+      shortSecrets.join(', ') + '. Please use longer random values.');
   }
 
   return { config, fileSecrets, envOverridden };
@@ -276,6 +347,14 @@ export async function run(hazel, core, hold) {
         state.fileSecrets = reloaded.fileSecrets;
         state.envOverridden = reloaded.envOverridden;
         console.log('App config reloaded from ' + configPath + '.');
+        // 让在线会话按新配置重新校准权限（名单/等级变化即时生效）；
+        // 该函数由会话模块提供，防御性调用：缺失或抛错都不影响配置本身。
+        try {
+          core.recalibrateSessions?.('config-reload');
+        } catch (recalibrateError) {
+          console.error('WARNING: recalibrateSessions after config reload failed: ' +
+            ((recalibrateError && recalibrateError.message) || String(recalibrateError)));
+        }
       } catch (error) {
         console.error('WARNING: app config reload failed; keeping the previous configuration. ' + error.message);
         if (typeof hazel.listenerCount === 'function' && hazel.listenerCount('error') > 0) {

@@ -1,4 +1,4 @@
-// 解除某用户的禁言
+// 解除某用户的禁言（IP 与 trip 两份记录双删）
 export async function run(hazel, core, hold, socket, data) {
   // 检查昵称
   if (!core.verifyNickname(data.nick)) {
@@ -15,23 +15,48 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
-  // 检查该用户当前 IP 是否处于禁言中
-  let muteUntil = hold.muteUntil.get(targetSocket.remoteAddress);
-  if (!muteUntil || muteUntil <= Date.now()) {
+  if (!(hold.muteUntil instanceof Map)) { hold.muteUntil = new Map(); }
+  if (!(hold.mutedTrips instanceof Map)) { hold.mutedTrips = new Map(); }
+
+  const now = Date.now();
+  const trip = (typeof targetSocket.trip === 'string' && targetSocket.trip !== '')
+    ? targetSocket.trip : null;
+
+  // IP / trip 任一处于禁言中即视为被禁言；过期或损坏的记录顺手清掉
+  let muted = false;
+  const ipUntil = hold.muteUntil.get(targetSocket.remoteAddress);
+  if (Number.isFinite(ipUntil) && ipUntil > now) {
+    muted = true;
+  } else if (hold.muteUntil.has(targetSocket.remoteAddress)) {
     hold.muteUntil.delete(targetSocket.remoteAddress);
+  }
+  if (trip !== null) {
+    const tripUntil = hold.mutedTrips.get(trip);
+    if (Number.isFinite(tripUntil) && tripUntil > now) {
+      muted = true;
+    } else if (hold.mutedTrips.has(trip)) {
+      hold.mutedTrips.delete(trip);
+    }
+  }
+
+  if (!muted) {
     core.replyWarn('USER_NOT_MUTED', '该用户当前未被禁言。', socket);
     return;
   }
 
-  // 解除该 IP 的禁言
+  // 双删：IP 记录与 trip 记录都解除
   hold.muteUntil.delete(targetSocket.remoteAddress);
+  if (trip !== null) { hold.mutedTrips.delete(trip); }
 
   // 通知全部管理员
   core.broadcastInfo(
     'UNMUTE_USER',
-    socket.nick + ' 在 ' + socket.channel + ' 解除了 ' + targetSocket.nick + ' 的禁言，IP 地址 `' + targetSocket.remoteAddress + '`。',
-    core.findSocketByLevel(4),
-    { from: socket.nick, channel: socket.channel, target: targetSocket.nick, address: targetSocket.remoteAddress }
+    socket.nick + ' 在 ' + socket.channel + ' 解除了 ' + targetSocket.nick + ' 的禁言' +
+      (trip !== null
+        ? '（识别码 `' + trip + '` 与 IP 地址 `' + targetSocket.remoteAddress + '` 的禁言记录均已解除）。'
+        : '，IP 地址 `' + targetSocket.remoteAddress + '`。'),
+    core.findSocketByLevel(core.config.level.admin),
+    { from: socket.nick, channel: socket.channel, target: targetSocket.nick, address: targetSocket.remoteAddress, trip }
   );
 
   // 写入存档

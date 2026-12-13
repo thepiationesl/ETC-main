@@ -11,7 +11,9 @@ export async function run(hazel, core, hold) {
     }
     if (typeof error === 'string') { return error; }
     try {
-      const json = JSON.stringify(error);
+      // 与 logger 一致的键名脱敏：抛出的对象里若带口令/盐不进日志
+      const json = JSON.stringify(error, (key, value) =>
+        (key !== '' && /(passcode|password|salt|key)/i.test(key)) ? '[REDACTED]' : value);
       if (typeof json === 'string') { return json; }
     } catch (ignored) { /* 循环引用等，落到 String() */ }
     try {

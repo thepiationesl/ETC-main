@@ -48,8 +48,14 @@ export async function run(hazel, core, hold, socket, data) {
   core.replyInfo('ROOMLIST', result, socket);
 }
 
-// 通过 /roomlist 命令返回房间以及房间内的用户列表
+// 通过 /roomlist 命令返回房间以及房间内的用户列表。
+// 无参命令：斜杠形式必须与 '/roomlist' 严格相等，
+// 带任何多余字符（含尾随空格）都拒绝，防误触/误解析。
 export async function execByChat(hazel, core, hold, socket, line) {
+  if (line !== '/roomlist') {
+    core.replyMalformedCommand(socket);
+    return;
+  }
   await run(hazel, core, hold, socket);
 }
 
