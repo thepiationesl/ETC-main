@@ -115,7 +115,7 @@ export async function run(hazel, core, hold, socket, request) {
       socket.isDeniedIP;
     if (banned) {
       try {
-        socket.send(JSON.stringify({ cmd: 'warn', code: 'BANNED', text: '您已经被全域封禁，如果您对此有任何疑问，请联系 mail@henrize.kim 。', time: Date.now() }));
+        socket.send(JSON.stringify({ cmd: 'warn', code: 'BANNED', text: '您已经被全域封禁，如果您对此有任何疑问，请联系管理员。', time: Date.now() }));
       } catch (ignored) { /* 忽略 */ }
       socket.terminate();
       return;

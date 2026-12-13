@@ -112,6 +112,7 @@ npm start        # 等价于 node main.js
 | `LOG_DIR` | `logDir` | 日志与存档目录 |
 | `BEHIND_REVERSE_PROXY` | `behindReverseProxy` | 设为 `1`/`true` 表示在反向代理之后（前提见上） |
 | `ETC_APP_CONFIG` | `appConfigDir` | 应用配置文件的路径（绝对路径或相对仓库根） |
+| `ETC_NOTICE` | — | 首页公告位文案，经 `getinfo`/`getchannels` 的 `notice` 字段下发；未设置时为空字符串，长度上限 500 字符 |
 | `ETC_ALLOW_INSECURE_DEFAULTS` | — | 设为 `1` 时，仅当监听回环地址才允许用默认/空密钥启动。仅供本地试跑，生产严禁 |
 
 ## 生产部署

@@ -75,31 +75,22 @@ export async function run(hazel, core, hold, socket, data) {
   // 更新最后活跃时间
   hold.channel.get(socket.channel).lastActive = timeNow;
 
-  // 在聊天室广播消息
+  // 在聊天室广播消息（color 为发送者昵称颜色，小写 #rrggbb 或 null）
+  const payload = {
+    cmd: 'chat',
+    type: 'chat',
+    nick: socket.nick,
+    level: socket.level,
+    utype: socket.permission,
+    color: socket.color || null,
+    member: (socket.level >= core.config.level.member),
+    admin: (socket.level >= core.config.level.admin),
+    text: data.text
+  };
   if (typeof socket.trip == 'string') {
-    core.broadcast({
-      cmd: 'chat',
-      type: 'chat',
-      nick: socket.nick,
-      trip: socket.trip,
-      level: socket.level,
-      utype: socket.permission,
-      member: (socket.level >= core.config.level.member),
-      admin: (socket.level >= core.config.level.admin),
-      text: data.text
-    }, hold.channel.get(socket.channel).socketList);
-  } else {
-    core.broadcast({
-      cmd: 'chat',
-      type: 'chat',
-      nick: socket.nick,
-      level: socket.level,
-      utype: socket.permission,
-      member: (socket.level >= core.config.level.member),
-      admin: (socket.level >= core.config.level.admin),
-      text: data.text
-    }, hold.channel.get(socket.channel).socketList);
+    payload.trip = socket.trip;
   }
+  core.broadcast(payload, hold.channel.get(socket.channel).socketList);
 
   // 记录 stats
   core.increaseState('messages-sent');

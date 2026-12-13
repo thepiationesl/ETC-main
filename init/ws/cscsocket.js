@@ -1,4 +1,4 @@
-// 修改 ws 包中原有的 WebSocket 对象以更好的支持十字街
+// 修改 ws 包中原有的 WebSocket 对象以更好的支持 ETO-Chat
 import { WebSocket } from 'ws';
 
 class CSCWebSocket extends WebSocket {
@@ -9,7 +9,7 @@ class CSCWebSocket extends WebSocket {
     this.connectionID = Math.random().toString(36).slice(2, 10);
   }
 
-  // 十字街在运行时使用的属性
+  // ETO-Chat 在运行时使用的属性
   connectionID;
   remoteAddress;
   isAllowedIP = false;
@@ -17,6 +17,7 @@ class CSCWebSocket extends WebSocket {
 
   nick;
   trip;
+  color = null; // 昵称颜色：小写 #rrggbb 或 null（未设置/非法时）
   permission = 'GUEST';
   level = 0;
   channel;

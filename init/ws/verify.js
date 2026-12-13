@@ -31,6 +31,19 @@ export async function run(hazel, core, hold) {
     return /^[a-zA-Z0-9+/]{6}$/.test(trip);
   }
 
+  // 判断昵称颜色是否合法：只接受 #rrggbb（借鉴 hack.chat 的 Your Color）。
+  // 严格锚定全串，任何 CSS 注入载荷（分号、花括号、url()、表达式等）
+  // 都不可能通过；前端可直接把通过校验的值用作 CSS color。
+  core.verifyColor = function (color) {
+    if (typeof color != 'string') { return false; }
+    return /^#[0-9a-fA-F]{6}$/.test(color);
+  }
+
+  // 规范化昵称颜色：合法时返回小写 #rrggbb，否则返回 null（调用方忽略）。
+  core.normalizeColor = function (color) {
+    return core.verifyColor(color) ? color.toLowerCase() : null;
+  }
+
   // 判断 trip 是否为系统保留字
   core.isReservedTrip = function (trip) {
     return trip === '/ROOT/' || trip === '/Time/' || trip === 'BODCST';

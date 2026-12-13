@@ -12,6 +12,7 @@ function broadcastEmote(core, hold, socket, text) {
     nick: socket.nick,
     level: socket.level,
     utype: socket.permission,
+    color: socket.color || null,
     member: (socket.level >= core.config.level.member),
     admin: (socket.level >= core.config.level.admin),
     text: '@' + socket.nick + ' ' + text

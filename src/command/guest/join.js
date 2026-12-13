@@ -60,13 +60,13 @@ export async function run(hazel, core, hold, socket, data) {
   if (!socket.isAllowedIP) {
     if (hold.checkCIDRchannelList.has(data.channel)) {
       if (hold.checkCIDRchannelList.get(data.channel)) {
-        core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、十字街禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫電郵： mail@henrize.kim 詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時十字街對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
+        core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、ETO-Chat 禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫管理員詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時 ETO-Chat 對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
         socket.close();
         return;
       }
     } else {
       if (hold.checkCIDRglobal) {
-        core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、十字街禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫電郵： mail@henrize.kim 詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時十字街對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
+        core.replyWarn('IP_NOT_ALLOWED', '## 訪問被拒絕\n\n非常抱歉，基於您的IP地址，您現在暫時不允許加入這個頻道。 您現在可以嘗試：\n\n一、ETO-Chat 禁止某區域的使用通常是暫時性的，稍後再來這個聊天室。\n\n二、聯繫管理員詢問可能的解封時間或將您暫時加入白名單的方法。\n\n現時 ETO-Chat 對IP的檢查和處理方法還不成熟，感謝您的耐心和支持。\n\n-----\n\n## Access Denied\n\nBased on your IP address, it is not allowed to join this channel right now. Please try again later.', socket);
         socket.close();
         return;
       }
@@ -79,7 +79,13 @@ export async function run(hazel, core, hold, socket, data) {
     permission: 'USER',
     trip: null,
     level: core.config.level.user,
-    isInvisible: false
+    isInvisible: false,
+    // 昵称颜色（借鉴 hack.chat 的 Your Color）：join 可选 color，
+    // 只接受 #rrggbb 并规范化为小写；缺失/非法一律忽略为 null，
+    // 绝不把未校验的值下发给前端拼 CSS（防 CSS 注入）。
+    color: (typeof core.normalizeColor == 'function')
+      ? core.normalizeColor(data.color)
+      : null
   };
 
   // 如果用户提供了 key 和 trip，则使用 key 验证已有的用户信息
@@ -200,7 +206,7 @@ export async function run(hazel, core, hold, socket, data) {
   if ((existingChannel && existingChannel.isLocked) || hold.lockAllChannels) {
     // 如果用户是成员，则允许进入
     if (userInfo.level < core.config.level.member) {
-      core.replyWarn('CHANNEL_LOCKED', '## 非常抱歉，该聊天室已锁定，即暂时禁止非成员进入。\n**可能的原因：**\n\\* 为提供更好的服务体验，十字街的 ?公共聊天室 一般会在深夜（北京时间）锁定。\n\\* 这个聊天室出现了大量且难以控制的违规行为，暂时锁定以维持秩序。\n**您可以尝试：**\n\\* 如果您是成员，请使用您的密码重新加入这个聊天室。\n\\* 暂时使用十字街的其它聊天室。\n\\* 一段时间后再来尝试加入本聊天室。', socket);
+      core.replyWarn('CHANNEL_LOCKED', '## 非常抱歉，该聊天室已锁定，即暂时禁止非成员进入。\n**可能的原因：**\n\\* 为提供更好的服务体验，ETO-Chat 的 ?公共聊天室 一般会在深夜（北京时间）锁定。\n\\* 这个聊天室出现了大量且难以控制的违规行为，暂时锁定以维持秩序。\n**您可以尝试：**\n\\* 如果您是成员，请使用您的密码重新加入这个聊天室。\n\\* 暂时使用 ETO-Chat 的其它聊天室。\n\\* 一段时间后再来尝试加入本聊天室。', socket);
       socket.close();
       return;
     }
@@ -217,7 +223,8 @@ export async function run(hazel, core, hold, socket, data) {
           nick: item.nick,
           trip: item.trip || ' ',
           level: item.level,
-          utype: item.permission
+          utype: item.permission,
+          color: item.color || null
         });
       }
     });
@@ -250,7 +257,8 @@ export async function run(hazel, core, hold, socket, data) {
   // 都回 trip/key，方便客户端保存/刷新凭据。
   // 顶层 nick/channel/level/utype 是加入者自身信息（前端由此派生
   // admin/member 身份）；users 是含自身在内的全房结构化列表
-  // （每人 nick/trip/level/utype）。旧字段 nicks 保持原义不变：
+  // （每人 nick/trip/level/utype/color，color 为小写 #rrggbb 或 null；
+  // 顶层 color 是加入者自身颜色）。旧字段 nicks 保持原义不变：
   // 只含加入前已在房内的人、不含自身，老客户端照旧可用。
   const onlineSet = {
     cmd: 'onlineSet',
@@ -259,9 +267,11 @@ export async function run(hazel, core, hold, socket, data) {
       nick: userInfo.nick,
       trip: userInfo.trip || ' ',
       level: userInfo.level,
-      utype: userInfo.permission
+      utype: userInfo.permission,
+      color: userInfo.color
     }],
     nick: userInfo.nick,
+    color: userInfo.color,
     channel: data.channel,
     level: userInfo.level,
     utype: userInfo.permission,
@@ -281,6 +291,7 @@ export async function run(hazel, core, hold, socket, data) {
       trip: userInfo.trip || ' ',
       utype: userInfo.permission,
       level: userInfo.level,
+      color: userInfo.color,
       client: cName,
       channel: data.channel
     }, channel.socketList);
@@ -293,6 +304,7 @@ export async function run(hazel, core, hold, socket, data) {
   socket.level = userInfo.level;
   socket.channel = data.channel;
   socket.isInvisible = userInfo.isInvisible;
+  socket.color = userInfo.color;
 
   // 将 socket 对象添加到聊天室的 socketList 中
   channel.socketList.add(socket);

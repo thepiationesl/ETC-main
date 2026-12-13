@@ -43,7 +43,7 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
-  // 发送私聊消息
+  // 发送私聊消息（color 为发送者昵称颜色，小写 #rrggbb 或 null）
   core.reply({
     cmd: 'chat',
     type: 'whisper',
@@ -51,6 +51,7 @@ export async function run(hazel, core, hold, socket, data) {
     to: targetSocket.nick,
     level: socket.level,
     utype: socket.permission,
+    color: socket.color || null,
     member: (socket.level >= core.config.level.member),
     admin: (socket.level >= core.config.level.admin),
     nick: '【收到私聊】 ' + socket.nick,
@@ -71,6 +72,7 @@ export async function run(hazel, core, hold, socket, data) {
     to: targetSocket.nick,
     level: socket.level,
     utype: socket.permission,
+    color: socket.color || null,
     member: (socket.level >= core.config.level.member),
     admin: (socket.level >= core.config.level.admin),
     nick: '【发送私聊】 ' + targetSocket.nick,

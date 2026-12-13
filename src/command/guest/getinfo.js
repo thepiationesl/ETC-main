@@ -1,5 +1,7 @@
-// 现在的用途是：在首页显示服务器信息
-// 之后大概率会被废弃
+// 首页服务器信息：版本、在线连接数、公共频道列表与公告位。
+// channels 只含有人且非 Pri_ 开头的频道（[{ name, count }]，人数降序、
+// 上限 50）；notice 来自环境变量 ETC_NOTICE（未设置为空字符串，上限 500）。
+// 只想刷新频道列表/公告时可用 getchannels（不关连接）。
 export async function run(hazel, core, hold, socket, data) {
   // 频率限制器计数
   core.checkAddress(socket.remoteAddress, 2);
@@ -9,6 +11,8 @@ export async function run(hazel, core, hold, socket, data) {
     cmd: 'setinfo',
     ver: core.config.version,
     online: hold.wsServer._server._connections,
+    channels: core.getPublicChannels(),
+    notice: core.getNotice(),
   }, socket);
 
   // 之后断开连接

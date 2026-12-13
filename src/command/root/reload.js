@@ -1,8 +1,8 @@
-// 重载十字街几乎全部的代码
+// 重载 ETO-Chat 几乎全部的代码
 export async function run(hazel, core, hold, socket, data) {
   core.replyInfo('ROOT', '重载请求已接收。', socket);
 
-  // 重载十字街
+  // 重载 ETO-Chat
   try {
     await hazel.reloadModules(false);
   } catch (error) {
@@ -22,7 +22,7 @@ export async function run(hazel, core, hold, socket, data) {
   core.replyInfo('RELOAD_COMPLETE', '重载完成。', socket);
 }
 
-// 使用 /reload 重载十字街
+// 使用 /reload 重载 ETO-Chat
 export async function execByChat(hazel, core, hold, socket, line) {
   if (line.trim() == '/reload') {
     await run(hazel, core, hold, socket);
