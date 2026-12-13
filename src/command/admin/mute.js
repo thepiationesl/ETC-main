@@ -40,9 +40,11 @@ export async function run(hazel, core, hold, socket, data) {
   }
 
   // 层级保护：不得禁言权限不低于自己的用户；
-  // 禁言按 IP 生效，同 IP 上只要有权限不低于自己的在线用户（含自己）就拒绝
+  // 禁言按 IP 生效，同 IP 上只要有权限不低于自己的其他在线用户就拒绝。
+  // 调用者本人不计入（否则同 IP/NAT 下管理员永远无法禁言，且本地部署必现）；
+  // 注意同 IP 时调用者自己也会被一并禁言，解禁走 unmute 命令（不查 canSpeak）。
   let sameIpSockets = core.findSocketTiny('remoteAddress', targetSocket.remoteAddress);
-  if (targetSocket.level >= socket.level || sameIpSockets.some((sameIpSocket) => sameIpSocket.level >= socket.level)) {
+  if (targetSocket.level >= socket.level || sameIpSockets.some((sameIpSocket) => sameIpSocket !== socket && sameIpSocket.level >= socket.level)) {
     core.replyWarn('PERMISSION_DENIED', '越权操作：不能禁言权限不低于您的用户。', socket);
     return;
   }
