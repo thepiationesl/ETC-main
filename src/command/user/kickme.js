@@ -25,11 +25,18 @@ export async function run(hazel, core, hold, socket, data) {
     return;
   }
 
-  // 如果目标用户是的 IP 或者 tripcode 与自己相同
+  // 目标确为“自己”的判定：
+  // - trip 路径：双方 trip 相同（6 位）即同一身份，与 IP 无关；
+  // - 同 IP 路径：仅当双方都无 trip 时才允许。只要任一方有 trip，
+  //   同 IP（NAT/共享出口）不足以证明是同一个人，否则同 IP 的
+  //   匿名用户能踢掉带 trip 的用户、或反之。
   if ((() => {
-    if (targetSocket.remoteAddress === socket.remoteAddress) { return true; }
     if (typeof targetSocket.trip == 'string' && typeof socket.trip == 'string') {
       if ((socket.trip === targetSocket.trip) && socket.trip.length === 6) { return true; }
+    }
+    if (targetSocket.remoteAddress === socket.remoteAddress &&
+        typeof targetSocket.trip != 'string' && typeof socket.trip != 'string') {
+      return true;
     }
     return false;
   })()) {

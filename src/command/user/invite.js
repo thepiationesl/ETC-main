@@ -1,4 +1,23 @@
 // 向聊天室内的某个用户发出邀请到某个聊天室
+import { randomBytes } from 'crypto';
+
+// 私房名后缀：crypto 随机、固定 12 位 base36（0-9a-z）。
+// Math.random 可预测，私房名等于房间口令，必须用 CSPRNG；
+// 拒绝采样（只取 <252 的字节，252=36*7）避免取模偏差。
+const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+function randomChannelSuffix() {
+  let suffix = '';
+  while (suffix.length < 12) {
+    for (const byte of randomBytes(24)) {
+      if (byte >= 252) { continue; }
+      suffix += BASE36[byte % 36];
+      if (suffix.length === 12) { break; }
+    }
+  }
+  return suffix;
+}
+
 export async function run(hazel, core, hold, socket, data) {
   // 频率计数器计数
   core.checkAddress(socket.remoteAddress, 5);
@@ -24,7 +43,7 @@ export async function run(hazel, core, hold, socket, data) {
 
   // 如果没带 data.channel 就生成一个随机聊天室名
   if (typeof data.channel != 'string') {
-    data.channel = 'Pri_' + Math.random().toString(36).slice(2, 10);
+    data.channel = 'Pri_' + randomChannelSuffix();
   }
 
   // 检查聊天室名是否合法

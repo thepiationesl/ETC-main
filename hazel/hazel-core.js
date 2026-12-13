@@ -146,6 +146,18 @@ export default class Hazel extends EventEmitter {
       console.error(error);
     });
 
+    // Snapshot #core before wiping it. If an init (or the function load
+    // below) fails on a non-forced reload, restore the snapshot so the
+    // still-running old functions keep the core API they were paired
+    // with, instead of a half-rebuilt core. #core's identity is kept
+    // (properties are deleted/reassigned on the same object) because
+    // long-lived closures such as the app-config watcher capture it.
+    const coreSnapshot = { ...this.#core };
+    const restoreCoreSnapshot = () => {
+      for (let property in this.#core) { delete this.#core[property]; }
+      Object.assign(this.#core, coreSnapshot);
+    };
+
     for (let property in this.#core) { delete this.#core[property]; }
 
     // Run inits sequentially in priority order and await each one, so a
@@ -159,6 +171,7 @@ export default class Hazel extends EventEmitter {
         this.#emitError(error);
         console.error('An init module failed' + (forceLoad ? '; continuing because loading is forced.' : '; aborting module load.'));
         if (!forceLoad) {
+          restoreCoreSnapshot();
           return false;
         }
       }
@@ -169,7 +182,8 @@ export default class Hazel extends EventEmitter {
     let { moduleList: loadedFunctions, existError: functionExistError } = await loadModule(this, join(baseDir, moduleDirs.functionsDir), 'function');
     if (!forceLoad && functionExistError) {
       // Keep the previously loaded functions instead of replacing them
-      // with a partially loaded set.
+      // with a partially loaded set, and restore the paired core too.
+      restoreCoreSnapshot();
       return false;
     }
 

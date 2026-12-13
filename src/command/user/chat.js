@@ -36,7 +36,11 @@ export async function run(hazel, core, hold, socket, data) {
       return;
     }
 
-    if (command.requiredLevel > socket.level) {
+    // requiredLevel 缺失/非法（undefined、NaN、字符串等）时 fail-closed：
+    // NaN 参与比较恒为 false，不校验就会默认放行斜杠命令。
+    // socket.level 同样兜底为有限数，与 handle-massage 口径一致。
+    const socketLevel = Number.isFinite(socket.level) ? socket.level : 0;
+    if (!Number.isFinite(command.requiredLevel) || command.requiredLevel > socketLevel) {
       core.replyMalformedCommand(socket);
       return;
     }
