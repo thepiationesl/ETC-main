@@ -4,7 +4,6 @@ logs/*
 
 # Dependency directories
 node_modules/
-package-lock.json
 
 # Customize
 .vscode
@@ -17,3 +16,9 @@ config/config.json
 
 # Temporary module-loading directories (legacy in-tree location)
 .temp-*/
+
+# Secrets / temp config writes
+.env*
+!.env.example
+config/*.tmp-*
+*.archive.txt

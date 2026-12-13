@@ -66,9 +66,10 @@ function findFreePort() {
 // 带消息队列的测试客户端：waitFor(pred) 先扫已收到未消费的消息，
 // 没有则挂起等待；命中的消息会被消费掉，避免后续用例误匹配旧消息。
 class Client {
-  constructor(name, url) {
+  constructor(name, url, options) {
     this.name = name;
     this.url = url;
+    this.options = options;
     this.inbox = [];    // 已收到、未被 waitFor 消费的消息
     this.history = [];  // 全部收到过的消息（诊断用）
     this.waiters = [];  // { pred, resolve, reject, timer, desc }
@@ -79,7 +80,7 @@ class Client {
   connect() {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`${this.name} 连接超时`)), WAIT_TIMEOUT_MS);
-      this.ws = new WebSocket(this.url);
+      this.ws = new WebSocket(this.url, this.options);
       this.ws.once('open', () => { clearTimeout(timer); resolve(); });
       this.ws.once('error', (err) => { clearTimeout(timer); reject(err); });
       this.ws.on('message', (data) => this.onMessage(data));
@@ -168,8 +169,8 @@ let serverExit = null;    // { code, signal }，进程退出后填充
 let tempDir = null;
 const clients = [];
 
-function makeClient(name, port) {
-  const client = new Client(name, `ws://127.0.0.1:${port}`);
+function makeClient(name, port, options) {
+  const client = new Client(name, `ws://127.0.0.1:${port}`, options);
   clients.push(client);
   return client;
 }
@@ -642,6 +643,43 @@ async function runSteps(port) {
       (m) => m.cmd === 'chat' && m.type === 'chat' && m.nick === 'bob' && m.text === reply.text,
       'alice 收到 bob unmute 后的 chat 广播',
     );
+  });
+
+  step('Origin 校验：恶意 Origin 403 拒绝，双回环 Origin 放行', async () => {
+    const evil = makeClient('evil-origin', port, { headers: { Origin: 'https://evil.example' } });
+    await evil.connect().then(
+      () => { throw new Error('恶意 Origin 不应连接成功'); },
+      (err) => assert(/403/.test(String(err && err.message)), `恶意 Origin 应 403，实际：${err}`),
+    );
+    evil.close();
+    const local = makeClient('local-origin', port, { headers: { Origin: `http://127.0.0.1:${port}` } });
+    await local.connect();
+    local.send({ cmd: 'ping' });
+    await local.waitFor((m) => m.cmd === 'pong', '双回环 Origin 的 pong');
+    local.close();
+  });
+
+  step('文本上限：16001 字 chat → warn/TOO_LARGE 且不断开', async () => {
+    bob.send({ cmd: 'chat', text: 'x'.repeat(16001) });
+    await bob.waitWarn('TOO_LARGE');
+    bob.send({ cmd: 'ping' });
+    await bob.waitFor((m) => m.cmd === 'pong', 'TOO_LARGE 后 bob 的 pong');
+  });
+
+  step('密码最低 8 位：短密码 join → warn/PASSWORD_TOO_SHORT', async () => {
+    const shorty = makeClient('shorty', port);
+    await shorty.connect();
+    shorty.send({ cmd: 'join', channel: CHANNEL, nick: 'shorty', password: 'short' });
+    await shorty.waitWarn('PASSWORD_TOO_SHORT');
+    shorty.close();
+  });
+
+  step('控制帧洪泛：40 个 ping 后连接被断开', async () => {
+    const flooder = makeClient('ping-flooder', port);
+    await flooder.connect();
+    for (let i = 0; i < 40; i++) flooder.ws.ping();
+    await flooder.waitClose();
+    flooder.close();
   });
 
   let passed = 0;

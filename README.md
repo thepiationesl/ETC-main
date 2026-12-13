@@ -12,14 +12,14 @@ ETC-main 是 ETO-Chat 的后端，fork 自十字街聊天室的后端 [CrosSt-Ch
 
 ### 环境要求
 
-- [Node.js](https://nodejs.org/) **18 或更高版本**（推荐最新 LTS）。
+- [Node.js](https://nodejs.org/) **24 或更高版本**（仓库 `.nvmrc` 固定为 24；唯一依赖 `ws` 下限为 `^8.23.2`，高于 CVE-2024-37890 修复版 8.17.1）。
 
 ### 安装
 
 ```bash
 git clone https://github.com/thepiationesl/ETC-main.git
 cd ETC-main
-npm install
+npm ci
 ```
 
 ### 首次配置（必做）
@@ -42,7 +42,7 @@ node --input-type=commonjs -e "console.log(require('crypto').randomBytes(32).toS
 
 `config/config.json` 已被 `.gitignore` 忽略，不会被提交；也不要手动把它加进版本库或发给任何人。
 
-**方式二：环境变量**（适合容器/systemd，密钥不落盘）
+**方式二：环境变量**（适合容器/systemd，密钥不落盘；仍需先 `cp config/config.example.json config/config.json` 提供等级/名单等非密钥配置）
 
 ```bash
 ROOT_PASSCODE='换成你的随机口令' \
@@ -52,7 +52,7 @@ node main.js
 
 环境变量会覆盖配置文件中的同名字段。完整的环境变量列表见下文配置参考。
 
-> 本地随手试跑时，如果确实只监听回环地址（`127.0.0.1`），可以设 `ETC_ALLOW_INSECURE_DEFAULTS=1` 临时允许默认密钥启动。**该开关在非回环监听时无效，生产环境严禁使用。**
+> 本地随手试跑时，如果确实只监听回环地址（`127.0.0.1`），可以设 `ETC_ALLOW_INSECURE_DEFAULTS=1` 临时允许模板占位密钥启动（空密钥仍会被拒绝）。**该开关在非回环监听或反向代理之后时无效，生产环境严禁使用。**
 
 ### 启动
 
@@ -112,8 +112,9 @@ npm start        # 等价于 node main.js
 | `LOG_DIR` | `logDir` | 日志与存档目录 |
 | `BEHIND_REVERSE_PROXY` | `behindReverseProxy` | 设为 `1`/`true` 表示在反向代理之后（前提见上） |
 | `ETC_APP_CONFIG` | `appConfigDir` | 应用配置文件的路径（绝对路径或相对仓库根） |
+| `ETC_ALLOWED_ORIGINS` | `allowedOrigins` | 浏览器 Origin 白名单，逗号分隔完整 origin（如 `https://chat.example.com`）；同源与无 Origin 的非浏览器客户端默认放行，跨源托管前端必须在此列出其域名，`*` 表示关闭校验 |
 | `ETC_NOTICE` | — | 首页公告位文案，经 `getinfo`/`getchannels` 的 `notice` 字段下发；未设置时为空字符串，长度上限 500 字符 |
-| `ETC_ALLOW_INSECURE_DEFAULTS` | — | 设为 `1` 时，仅当监听回环地址才允许用默认/空密钥启动。仅供本地试跑，生产严禁 |
+| `ETC_ALLOW_INSECURE_DEFAULTS` | — | 设为 `1` 时，仅当监听回环地址且不在反向代理之后，才允许用模板占位密钥启动（空密钥仍拒绝）。仅供本地试跑，生产严禁 |
 
 ## 生产部署
 
@@ -198,19 +199,27 @@ BOT_SALT=换成随机值
 
 日志写在 `logDir`（默认 `./logs`，可用 `LOG_DIR` 改），按天分文件：
 
-- `YYYY-MM-DD.log.txt`：技术日志，受 `logLevel` 控制；
-- `YYYY-MM-DD.archive.txt`：聊天与操作存档。
+- `YY-M-D.log.txt`：技术日志（年份两位、月日不补零），受 `logLevel` 控制；
+- `YY-M-D.archive.txt`：聊天与操作存档。单文件超过 10MB 会轮转为同名 `.1`（覆盖上一份 `.1`）。
 
 存档内容与隐私相关，部署者有责任知悉并向用户说明：
 
 - **公开聊天会存档**：频道、trip、昵称与消息全文（`MSG`），以及 join/提权/管理操作等事件，记录中包含客户端 IP；
 - **私聊（whisper）只存元数据**：发送者、接收者与时间，不存私聊正文；
-- 服务器**不会自动删除**旧存档。保留期由部署者决定，建议用 logrotate 或定时任务按自己的隐私政策清理，并限制日志目录的读取权限（例如 `chmod 700 logs`、只让运行服务的用户可读）。
+- 除上述 10MB 轮转外，服务器不会自动删除跨天旧存档。保留期由部署者决定，建议用 logrotate 或定时任务按自己的隐私政策清理，并限制日志目录的读取权限（例如 `chmod 700 logs`、只让运行服务的用户可读）。
+
+## 安全与限额说明
+
+- 浏览器连接做 Origin 校验（见 `ETC_ALLOWED_ORIGINS`）；非浏览器客户端不带 Origin 时放行。
+- 单条 chat/whisper/emote/broadcast 文本上限 16000 字符（与官方前端一致），超限回 `TOO_LARGE`。
+- 用密码加入时密码长度须为 8–256 字符；已保存 trip/key 的免密重登不受影响。
+- ban/mute 对有 trip 的用户按 trip 封禁（换 IP 无效、不连坐同 NAT 用户），匿名用户才按 IP；封禁状态只在内存，重启失效。
+- 控制帧与数据帧均有 per-connection 帧率上限，洪泛连接会被断开。
 
 ## 测试
 
 ```bash
-npm install
+npm ci
 npm test       # 自包含冒烟测试：随机端口起服务器，跑完自动清理
 npm run check  # 对全部 JS 文件做 node --check 语法检查
 ```
