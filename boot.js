@@ -1,5 +1,5 @@
 import { WebSocketServer } from 'ws';
-// import { createServer } from 'http';
+import { createServer } from 'node:http';
 
 // 监听失败类错误码：这类错误说明服务根本没起来，直接退出而不是带病运行
 const LISTEN_ERROR_CODES = new Set(['EADDRINUSE', 'EACCES', 'EADDRNOTAVAIL', 'EINVAL']);
@@ -30,6 +30,93 @@ export default async function (hazel, core, hold) {
   const maxPayload = positiveIntOr(mainConfig.maxPayload, 65536);
   const maxConnections = positiveIntOr(mainConfig.maxConnections, 1000);
   const maxConnectionsPerIP = positiveIntOr(mainConfig.maxConnectionsPerIP, 20);
+
+  // ---- Origin 白名单（防跨站 WebSocket 劫持 / CSWSH）----
+  // config.json 的 allowedOrigins 数组；环境变量 ETC_ALLOWED_ORIGINS
+  // （逗号分隔）设置时整体覆盖。条目为完整 origin（如 https://chat.example.com），
+  // 特殊条目 '*' 表示放行任意 Origin（不推荐，仅本地调试）。
+  function parseAllowedOrigins() {
+    let entries = null;
+    const envValue = process.env.ETC_ALLOWED_ORIGINS;
+    if (typeof envValue === 'string' && envValue.trim() !== '') {
+      entries = envValue.split(',');
+    } else if (Array.isArray(mainConfig.allowedOrigins)) {
+      entries = mainConfig.allowedOrigins;
+    }
+    const origins = new Set();
+    for (const entry of entries || []) {
+      if (typeof entry !== 'string') { continue; }
+      const trimmed = entry.trim();
+      if (trimmed === '') { continue; }
+      if (trimmed === '*') { origins.add('*'); continue; }
+      try {
+        // 规范化为 origin（协议+主机+端口），与请求 Origin 的 u.origin 精确比对
+        origins.add(new URL(trimmed).origin);
+      } catch (ignored) {
+        // 写错的条目直接忽略，不让它变成意外放行
+      }
+    }
+    return origins;
+  }
+  const allowedOrigins = parseAllowedOrigins();
+
+  function isLoopbackHostname(hostname) {
+    if (typeof hostname !== 'string') { return false; }
+    const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  }
+
+  // 对外 Host：反代后面取 X-Forwarded-Host 首跳（代理写入的对外域名），
+  // 否则取 Host 头。仅 behindReverseProxy 时才信转发头，与 XFF 口径一致。
+  function externalHostOf(request) {
+    const headers = (request && request.headers) || {};
+    let host = '';
+    if (mainConfig.behindReverseProxy) {
+      let forwarded = headers['x-forwarded-host'];
+      if (Array.isArray(forwarded)) { forwarded = forwarded.join(','); }
+      if (typeof forwarded === 'string' && forwarded.trim() !== '') {
+        host = forwarded.split(',')[0].trim();
+      }
+    }
+    if (host === '' && typeof headers.host === 'string') {
+      host = headers.host.trim();
+    }
+    if (host === '') { return null; }
+    try {
+      const parsed = new URL('http://' + host);
+      return { host: parsed.host.toLowerCase(), hostname: parsed.hostname.toLowerCase() };
+    } catch (ignored) {
+      return null;
+    }
+  }
+
+  // Origin 校验口径：
+  //  - 白名单含 '*'：全放行；无 Origin 头（非浏览器客户端）：放行；
+  //  - Origin: null（沙箱 iframe / file:// 等）：仅 Host 为回环时放行；
+  //  - 白名单精确匹配 u.origin：放行；同源（u.host === 对外 Host）：放行；
+  //  - 双回环（Origin 与 Host 都是回环，本地开发跨端口）：放行；其余拒绝。
+  function isOriginAllowed(request) {
+    if (allowedOrigins.has('*')) { return true; }
+    const headers = (request && request.headers) || {};
+    const origin = headers.origin;
+    if (typeof origin !== 'string' || origin.trim() === '') { return true; }
+    const external = externalHostOf(request);
+    if (origin.trim() === 'null') {
+      return !!(external && isLoopbackHostname(external.hostname));
+    }
+    let parsedOrigin;
+    try {
+      parsedOrigin = new URL(origin.trim());
+    } catch (ignored) {
+      return false;
+    }
+    if (allowedOrigins.has(parsedOrigin.origin)) { return true; }
+    if (!external) { return false; }
+    if (parsedOrigin.host.toLowerCase() === external.host) { return true; }
+    if (isLoopbackHostname(parsedOrigin.hostname) &&
+        isLoopbackHostname(external.hostname)) { return true; }
+    return false;
+  }
 
   // ---- 先初始化 hold 状态，再建服务器，避免连接进来时状态还没就绪 ----
   // 频率限制器用（Map 存储，避免 __proto__ 之类键污染普通对象）
@@ -89,6 +176,12 @@ export default async function (hazel, core, hold) {
         address = request.socket.remoteAddress.replace(/^::ffff:/i, '');
       }
 
+      // Origin 校验在占用连接名额之前：跨站请求直接 403，不消耗并发计数
+      if (!isOriginAllowed(request)) {
+        callback(false, 403, 'Forbidden');
+        return;
+      }
+
       if (typeof core.acquireConnectionSlot !== 'function') {
         // 计数器不可用时 fail-closed，拒绝新连接而不是无上限放行
         callback(false, 503, 'Service Unavailable');
@@ -119,10 +212,34 @@ export default async function (hazel, core, hold) {
     }
   }
 
-  hold.wsServer = new WebSocketServer({ host, port, maxPayload, verifyClient });
+  // 自建 HTTP server 再交给 ws：普通 HTTP 请求回 426（本服务只有 WS），
+  // 并给握手阶段加超时，防慢连接（slowloris）长期占着 socket 不发完请求头。
+  const httpServer = createServer((request, response) => {
+    response.writeHead(426, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Connection': 'close',
+    });
+    response.end('Upgrade Required: this server only accepts WebSocket connections.\n');
+  });
+  httpServer.headersTimeout = 10000;
+  httpServer.requestTimeout = 15000;
+  hold.httpServer = httpServer;
+
+  hold.wsServer = new WebSocketServer({
+    server: httpServer,
+    maxPayload,
+    verifyClient,
+    // 控制帧：自动回 pong，但待发 pong 队列封顶，防 ping 洪泛堆积内存；
+    // per-socket ping/pong 频率另在 handle-connection 令牌桶限流。
+    autoPong: true,
+    maxPendingAutoPongs: 16,
+    // 关闭压缩：防压缩炸弹/CRIME 类问题，也省 CPU（聊天文本收益有限）
+    perMessageDeflate: false,
+    clientTracking: true,
+  });
 
   let listening = false;
-  hold.wsServer.on('listening', () => {
+  httpServer.on('listening', () => {
     listening = true;
     let actualPort = port;
     try {
@@ -135,7 +252,7 @@ export default async function (hazel, core, hold) {
     } catch (ignored) { /* 日志失败不影响服务就绪 */ }
   });
 
-  hold.wsServer.on('error', (error) => {
+  httpServer.on('error', (error) => {
     const code = error && error.code;
     if (!listening || LISTEN_ERROR_CODES.has(code)) {
       // 监听失败（端口占用/无权限/地址不可用等）：打印并退出，
@@ -148,6 +265,8 @@ export default async function (hazel, core, hold) {
     }
     hazel.emit('error', error);
   });
+
+  httpServer.listen(port, host);
 
   hold.wsServer.on('connection', (socket, request) => {
     // runFunction 内部会吞异常并返回 false；这里兜底 terminate，

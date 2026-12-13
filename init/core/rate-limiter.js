@@ -68,8 +68,12 @@ export async function run(hazel, core, hold) {
     const { halfScoreTime, limit } = limiterConfig();
     const records = ensureRecords();
     const now = Date.now();
-    const key = (typeof remoteAddress === 'string' && remoteAddress !== '')
-      ? remoteAddress : 'unknown';
+    // 分键口径与连接计数一致：IPv6 按 /64 聚合（core.limitKey，utility.js），
+    // 同一 /64 内换地址不能重置频率分数
+    const key = (typeof core.limitKey === 'function')
+      ? core.limitKey(remoteAddress)
+      : ((typeof remoteAddress === 'string' && remoteAddress !== '')
+        ? remoteAddress : 'unknown');
     const addedScore = Number.isFinite(score) ? Math.min(Math.max(score, 0), MAX_SCORE) : 0;
 
     // 惰性清扫：每分钟最多扫一次；记录数逼近上限时强制扫

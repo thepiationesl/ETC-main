@@ -103,6 +103,43 @@ export async function run(hazel, core, hold) {
     return tcpAddress;
   }
 
+  // 限流/计数分键：IPv4 原样；IPv4-mapped IPv6 还原为 IPv4；
+  // IPv6 取前 64 位（/64 聚合）——同一 /64 内换地址不能绕过 per-IP
+  // 上限与频率限制。非 IP 字符串（'unknown' 等）原样返回。
+  // 注意：这只用于分键，socket.remoteAddress 与 archive 仍用精确地址。
+  core.limitKey = function (address) {
+    if (typeof address !== 'string' || address === '') { return 'unknown'; }
+    let normalized = core.normalizeAddress(address);
+    // 去掉 zone id（如 fe80::1%eth0）
+    const zoneIndex = normalized.indexOf('%');
+    if (zoneIndex >= 0) { normalized = normalized.slice(0, zoneIndex); }
+    const version = isIP(normalized);
+    if (version === 4) { return normalized; }
+    if (version !== 6) { return normalized; }
+    // 展开 IPv6 为 8 组 16 位数
+    let rest = normalized.toLowerCase();
+    // 末尾内嵌 IPv4（如 64:ff9b::192.0.2.1）先换算成两组十六进制
+    const v4Match = rest.match(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4Match) {
+      const hi = ((Number(v4Match[1]) << 8) | Number(v4Match[2])).toString(16);
+      const lo = ((Number(v4Match[3]) << 8) | Number(v4Match[4])).toString(16);
+      rest = rest.slice(0, rest.length - v4Match[0].length) + hi + ':' + lo;
+    }
+    let groups;
+    const doubleColon = rest.indexOf('::');
+    if (doubleColon >= 0) {
+      const left = rest.slice(0, doubleColon).split(':').filter((g) => g !== '');
+      const right = rest.slice(doubleColon + 2).split(':').filter((g) => g !== '');
+      const missing = 8 - left.length - right.length;
+      groups = left.concat(Array(Math.max(0, missing)).fill('0'), right);
+    } else {
+      groups = rest.split(':');
+    }
+    if (groups.length !== 8) { return normalized; }
+    const head = groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16));
+    return head.join(':') + '::/64';
+  }
+
   // 连接并发计数：boot.js 的 verifyClient 与 handle-connection 共用同一份
   // hold.connectionCounts（Map: ip -> 并发数）与 hold.connectionCountTotal。
   // 口径：verifyClient 接受时 acquire 并计数，拒绝时不计数；
@@ -120,7 +157,10 @@ export async function run(hazel, core, hold) {
       hold.connectionCountTotal = total;
     }
 
-    let key = (typeof address === 'string' && address !== '') ? address : 'unknown';
+    // 精确地址保留在返回值里（socket.remoteAddress/archive 用），
+    // 计数分键走 limitKey（IPv6 按 /64 聚合）
+    let exactAddress = (typeof address === 'string' && address !== '') ? address : 'unknown';
+    let key = core.limitKey(exactAddress);
     let limitTotal = core.positiveIntOr(maxConnections, 1000);
     let limitPerIP = core.positiveIntOr(maxConnectionsPerIP, 20);
 
@@ -137,7 +177,7 @@ export async function run(hazel, core, hold) {
     let released = false;
     return {
       ok: true,
-      address: key,
+      address: exactAddress,
       release: function () {
         if (released) { return; }
         released = true;

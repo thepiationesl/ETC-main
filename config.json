@@ -13,6 +13,7 @@
   },
   "logDir": "./logs",
   "behindReverseProxy": false,
+  "allowedOrigins": [],
   "wsHeartbeatInterval": 16000,
   "appConfigDir": "/config/config.json",
   "allowCIDRlistDir": "/config/allow.txt"

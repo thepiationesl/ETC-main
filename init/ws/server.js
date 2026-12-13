@@ -3,12 +3,17 @@
 // 单个 socket 的发送缓冲上限。慢消费者（不读数据）会让 bufferedAmount
 // 无界增长直至内存耗尽；超过上限直接 terminate 该 socket（而不是跳过），
 // 因为跳过只会让它继续占着连接和后续广播的遍历成本，且消息已经不可靠。
-const MAX_BUFFERED_AMOUNT = 1024 * 1024; // 1MiB
+const DEFAULT_MAX_BUFFERED_AMOUNT = 256 * 1024; // 256KiB
 
 export async function run(hazel, core, hold) {
+  // 可由 mainConfig.maxBufferedAmount 覆盖（非法值回退默认）
+  const mainConfig = hazel.mainConfig || {};
+  const maxBufferedAmount = (typeof core.positiveIntOr === 'function')
+    ? core.positiveIntOr(mainConfig.maxBufferedAmount, DEFAULT_MAX_BUFFERED_AMOUNT)
+    : DEFAULT_MAX_BUFFERED_AMOUNT;
   function sendRaw(socket, text) {
     if (!socket || socket.readyState !== 1 /* OPEN */) { return false; }
-    if (typeof socket.bufferedAmount === 'number' && socket.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+    if (typeof socket.bufferedAmount === 'number' && socket.bufferedAmount > maxBufferedAmount) {
       try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
       return false;
     }

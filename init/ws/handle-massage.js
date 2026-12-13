@@ -2,6 +2,13 @@
 
 const RATE_LIMIT_REPLY_INTERVAL_MS = 5000;
 
+// 文本类命令的单条 text 字符上限（分发前校验，超限回 TOO_LARGE 不断开）。
+// emote 的 cmd 名是 'me'；/w、/r 经 chat 行进入，已被 chat 上限覆盖。
+const TEXT_LIMITS = { chat: 16000, whisper: 16000, me: 16000, broadcast: 16000 };
+// JSON 对象键数/键长上限：合法命令最多几个键，超限按畸形 terminate
+const MAX_JSON_KEYS = 16;
+const MAX_JSON_KEY_LENGTH = 32;
+
 export async function run(hazel, core, hold) {
   function terminateQuietly(socket) {
     try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
@@ -10,7 +17,10 @@ export async function run(hazel, core, hold) {
   // 日志预览：截断到 100 字符并去掉换行/控制字符，
   // 畸形输入不原文全文入日志（防日志注入与日志膨胀）
   function preview(text) {
+    // 先脱敏 password/passcode/key 字段值再截断，避免畸形 JSON 把
+    // 凭证明文写进日志（脱敏在截断前做，防值跨过截断点泄漏前半截）
     return String(text)
+      .replace(/("(?:password|passcode|key)"\s*:\s*")[^"]*(")/gi, '$1***$2')
       .slice(0, 100)
       .replace(/[\u0000-\u001f\u007f]/g, ' ');
   }
@@ -113,7 +123,20 @@ export async function run(hazel, core, hold) {
 
       // JSON 对象中每个属性都必须是字符串
       // 且属性名不应该是 __proto__ prototype constructor，否则关闭连接
-      for (const key of Object.keys(data)) {
+      const dataKeys = Object.keys(data);
+      if (dataKeys.length > MAX_JSON_KEYS) {
+        logWarn(['Malformed JSON data received from', socket.remoteAddress,
+          'too many keys:', dataKeys.length, 'length:', text.length]);
+        terminateQuietly(socket);
+        return;
+      }
+      for (const key of dataKeys) {
+        if (key.length > MAX_JSON_KEY_LENGTH) {
+          logWarn(['Malformed JSON data received from', socket.remoteAddress,
+            'key too long:', key.length, 'length:', text.length]);
+          terminateQuietly(socket);
+          return;
+        }
         if (key === '__proto__' || key === 'prototype' || key === 'constructor') {
           logWarn(['Malformed JSON data received from', socket.remoteAddress,
             'dangerous key:', key, 'length:', text.length]);
@@ -171,6 +194,15 @@ export async function run(hazel, core, hold) {
           core.replyMalformedCommand(socket);
           return;
         }
+      }
+
+      // 文本上限：chat/whisper/me/broadcast 的 text 超长回 TOO_LARGE，
+      // 不断开连接（与整体 dataMaximumLength 超限口径一致）
+      const textLimit = TEXT_LIMITS[data.cmd];
+      if (typeof textLimit === 'number' && typeof data.text === 'string' &&
+          data.text.length > textLimit) {
+        core.replyWarn('TOO_LARGE', '您发送的消息过长，请缩短后再试。', socket);
+        return;
       }
 
       // 运行命令

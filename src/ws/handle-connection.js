@@ -4,6 +4,28 @@
 // 防止只连不 join 的连接长期占着并发名额。
 const JOIN_DEADLINE_MS = 60000;
 
+// per-socket 令牌桶：控制帧（ping+pong 合并）容量 20、回填 0.5/s——
+// 正常心跳 16s 一轮 pong 远低于此，洪泛则很快耗尽被 terminate；
+// 数据帧容量 60、回填 20/s，挡住单连接帧洪泛打爆 handleData。
+const CONTROL_BUCKET_CAPACITY = 20;
+const CONTROL_BUCKET_REFILL_PER_SEC = 0.5;
+const DATA_BUCKET_CAPACITY = 60;
+const DATA_BUCKET_REFILL_PER_SEC = 20;
+
+function makeTokenBucket(capacity, refillPerSec) {
+  let tokens = capacity;
+  let lastRefillAt = Date.now();
+  return function tryConsume() {
+    const now = Date.now();
+    const elapsedSec = Math.max(0, now - lastRefillAt) / 1000;
+    lastRefillAt = now;
+    tokens = Math.min(capacity, tokens + elapsedSec * refillPerSec);
+    if (tokens < 1) { return false; }
+    tokens -= 1;
+    return true;
+  };
+}
+
 export async function run(hazel, core, hold, socket, request) {
   const mainConfig = hazel.mainConfig || {};
   let releaseConnection = null;
@@ -43,7 +65,22 @@ export async function run(hazel, core, hold, socket, request) {
     socket.isAlive = true;
     socket.on('close', cleanup);
     socket.on('error', (error) => { hazel.emit('error', error, socket); });
-    socket.on('pong', () => { socket.isAlive = true; });
+    // 控制帧限流：ping 与 pong 共用一个令牌桶，超限直接 terminate。
+    // pong 正常通过时置 isAlive（心跳回收口径不变）。
+    const consumeControlToken = makeTokenBucket(
+      CONTROL_BUCKET_CAPACITY, CONTROL_BUCKET_REFILL_PER_SEC);
+    socket.on('ping', () => {
+      if (!consumeControlToken()) {
+        try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+      }
+    });
+    socket.on('pong', () => {
+      if (!consumeControlToken()) {
+        try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+        return;
+      }
+      socket.isAlive = true;
+    });
 
     /* 接管连接计数：优先用 boot.js verifyClient 预留的凭据（已计数），
        没有凭据时（例如绕过 verifyClient 直接进来）自己 acquire 一份，
@@ -121,8 +158,15 @@ export async function run(hazel, core, hold, socket, request) {
       return;
     }
 
-    /* 绑定 message 事件（isBinary 一并传给 handleData 做二进制帧拒绝） */
+    /* 绑定 message 事件（isBinary 一并传给 handleData 做二进制帧拒绝）。
+       监听最前面先过数据帧令牌桶，超限 terminate，不进 handleData。 */
+    const consumeDataToken = makeTokenBucket(
+      DATA_BUCKET_CAPACITY, DATA_BUCKET_REFILL_PER_SEC);
     socket.on('message', (message, isBinary) => {
+      if (!consumeDataToken()) {
+        try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+        return;
+      }
       Promise.resolve()
         .then(() => core.handleData(socket, message, isBinary))
         .catch((error) => {
@@ -131,13 +175,28 @@ export async function run(hazel, core, hold, socket, request) {
     });
 
     /* 未 join 截止：到点时 socket.channel 仍未被设置（没 join 成功）就 terminate；
-       已 join 的连接不受影响。close 时 cleanup 会清掉这个定时器。 */
-    joinTimer = setTimeout(() => {
+       已 join 的连接不受影响。close 时 cleanup 会清掉这个定时器。
+       首页轮询 getchannels 的连接可经 __etcExtendJoinDeadline 延后截止
+       （getchannels 成功后调用），避免首页开久了被误杀；没发过
+       getchannels 的连接仍按原 60s 截止回收。 */
+    socket.__etcJoinDeadline = Date.now() + JOIN_DEADLINE_MS;
+    socket.__etcExtendJoinDeadline = function () {
+      if (typeof socket.channel !== 'undefined') { return; }
+      socket.__etcJoinDeadline = Date.now() + JOIN_DEADLINE_MS;
+    };
+    const checkJoinDeadline = () => {
       joinTimer = null;
-      if (typeof socket.channel === 'undefined') {
-        try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+      if (typeof socket.channel !== 'undefined') { return; }
+      const remaining = socket.__etcJoinDeadline - Date.now();
+      if (remaining > 0) {
+        // 截止被延后过：按剩余时间重新排一轮
+        joinTimer = setTimeout(checkJoinDeadline, remaining);
+        if (typeof joinTimer.unref === 'function') { joinTimer.unref(); }
+        return;
       }
-    }, JOIN_DEADLINE_MS);
+      try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+    };
+    joinTimer = setTimeout(checkJoinDeadline, JOIN_DEADLINE_MS);
     if (typeof joinTimer.unref === 'function') { joinTimer.unref(); }
 
     // 计入全局频率

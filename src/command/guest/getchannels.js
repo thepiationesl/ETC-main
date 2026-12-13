@@ -11,9 +11,18 @@ export async function run(hazel, core, hold, socket, data) {
 
   core.reply({
     cmd: 'publicchannels',
-    channels: core.getPublicChannels(),
+    // 1s 缓存版（public-info 层），首页轮询不每次全表扫描
+    channels: (typeof core.getPublicChannelsCached === 'function')
+      ? core.getPublicChannelsCached()
+      : core.getPublicChannels(),
     notice: core.getNotice(),
   }, socket);
+
+  // 首页连接靠轮询 getchannels 保活：成功后延后未 join 截止，
+  // 避免首页开久了被 60s 未 join 回收误杀（只延后发过本命令的连接）
+  if (typeof socket.__etcExtendJoinDeadline === 'function') {
+    socket.__etcExtendJoinDeadline();
+  }
 }
 
 export const name = 'getchannels';
