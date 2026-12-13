@@ -1,87 +1,48 @@
 // 负责查找 socket、对 socket 发送消息、广播消息等操作
 
+// 单个 socket 的发送缓冲上限。慢消费者（不读数据）会让 bufferedAmount
+// 无界增长直至内存耗尽；超过上限直接 terminate 该 socket（而不是跳过），
+// 因为跳过只会让它继续占着连接和后续广播的遍历成本，且消息已经不可靠。
+const MAX_BUFFERED_AMOUNT = 1024 * 1024; // 1MiB
+
 export async function run(hazel, core, hold) {
+  function sendRaw(socket, text) {
+    if (!socket || socket.readyState !== 1 /* OPEN */) { return false; }
+    if (typeof socket.bufferedAmount === 'number' && socket.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+      try { socket.terminate(); } catch (ignored) { /* 忽略 */ }
+      return false;
+    }
+    socket.send(text);
+    return true;
+  }
+
+  function clientList(sockets) {
+    if (sockets && typeof sockets.forEach === 'function') { return sockets; }
+    if (hold.wsServer && hold.wsServer.clients) { return hold.wsServer.clients; }
+    return [];
+  }
+
   // 向指定的 socket 发送消息
   core.reply = function (payload, socket) {
     try {
-      if (socket.readyState === 1 /* OPEN */) {
-        socket.send(JSON.stringify(payload));
-      }
+      return sendRaw(socket, JSON.stringify(payload));
     } catch (error) {
       hazel.emit('error', error, socket);
+      return false;
     }
   }
 
-  // 寻找符合条件的 socket
-  // 本函数高度来源于 https://github.com/hack-chat/main/blob/master/server/src/serverLib/MainServer.js#L353
-  // 功能太强一般用不到，先注释掉
-  /*
-  core.hackchatFindSockets = function (filter) {
-    const filterAttrs = Object.keys(filter);
-    const reqCount = filterAttrs.length;
-    let curMatch = 0;
-    let matches = [];
-    hold.wsServer.clients.forEach((socket) => {
-      curMatch = 0;
-      for (let loop = 0; loop < reqCount; loop += 1) {
-        let filterAttrValue = filter[filterAttrs[loop]];
-        if (typeof socket[filterAttrValue] !== 'undefined') {
-          switch (typeof filter[filterAttrValue]) {
-            // 这里暂时删除根据数组匹配的功能
-            case 'object': {
-              if (Array.isArray(filter[filterAttrs[loop]])) {
-                if (filter[filterAttrs[loop]].indexOf(socket[filterAttrs[loop]]) !== -1) {
-                  curMatch += 1;
-                }
-              } else if (socket[filterAttrs[loop]] === filter[filterAttrs[loop]]) {
-                curMatch += 1;
-              }
-              break;
-            }
-
-            case 'function': {
-              if (filter[filterAttrValue](socket[filterAttrValue])) {
-                curMatch += 1;
-              }
-              break;
-            }
-
-            default: {
-              if (socket[filterAttrValue] === filter[filterAttrValue]) {
-                curMatch += 1;
-              }
-              break;
-            }
-          }
-        }
-      }
-
-      if (curMatch === reqCount) {
-        matches.push(socket);
-      }
-    });
-
-    return matches;
-  }
-  */
-
   // 使用属性为字符串的过滤条件查找 socket
   core.findSocket = function (filter, sockets) {
-    let attrCount = Object.keys(filter).length;
-    let curMatch = 0;
+    if (!filter || typeof filter !== 'object') { return []; }
+    let attrs = Object.keys(filter);
     let matches = [];
-    let socketList = sockets || hold.wsServer.clients;
-    socketList.forEach((socket) => {
-      curMatch = 0;
-      for (let attr in filter) {
-        if (socket[attr] === filter[attr]) {
-          curMatch += 1;
-        }
+    clientList(sockets).forEach((socket) => {
+      if (!socket) { return; }
+      for (let attr of attrs) {
+        if (socket[attr] !== filter[attr]) { return; }
       }
-
-      if (curMatch === attrCount) {
-        matches.push(socket);
-      }
+      matches.push(socket);
     });
     return matches;
   }
@@ -89,8 +50,8 @@ export async function run(hazel, core, hold) {
   // 使用一个属性作为过滤条件查找 socket
   core.findSocketTiny = function (attr, value) {
     let matches = [];
-    hold.wsServer.clients.forEach((socket) => {
-      if (socket[attr] === value) {
+    clientList().forEach((socket) => {
+      if (socket && socket[attr] === value) {
         matches.push(socket);
       }
     });
@@ -100,22 +61,27 @@ export async function run(hazel, core, hold) {
   // 根据给定的用户等级查找 socket
   core.findSocketByLevel = function (level, sockets) {
     let matches = [];
-    let socketList = sockets || hold.wsServer.clients;
-    socketList.forEach((socket) => {
-      if (socket.level >= level) {
+    clientList(sockets).forEach((socket) => {
+      if (socket && typeof socket.level === 'number' && socket.level >= level) {
         matches.push(socket);
       }
     });
     return matches;
   }
 
-  // 向指定的一些 socket 广播消息
+  // 向指定的一些 socket 广播消息（只 stringify 一次，复用同一字符串）
   core.broadcast = function (payload, sockets) {
+    let text;
+    try {
+      text = JSON.stringify(payload);
+    } catch (error) {
+      hazel.emit('error', error);
+      return;
+    }
+    if (!sockets || typeof sockets.forEach !== 'function') { return; }
     sockets.forEach((socket) => {
       try {
-        if (socket.readyState === 1 /* OPEN */) {
-          socket.send(JSON.stringify(payload));
-        }
+        sendRaw(socket, text);
       } catch (error) {
         hazel.emit('error', error, socket);
       }

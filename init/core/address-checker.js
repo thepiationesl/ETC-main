@@ -1,149 +1,134 @@
 // 用于检查一个 IPv4 地址是否在指定的 CIDR 范围内
+//
+// CIDR 用 32 位整数运算（network/mask），mask 0-32 全部正确，
+// 包括以前字符串裁剪法算错的 mask < 8。checkIP 恒返回 [bool, bool]；
+// IPv6（及其它非 IPv4 输入）返回 [false, false]：不豁免也不拒绝，
+// CIDR 规则仅适用于 IPv4。
 
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isIP } from 'node:net';
 
-// 检查 IPv4 地址是否在允许的 CIDR 列表中
-function isInList(ipFirst, ipBinary, CIDRlist) {
-  // 如果 CIDR 列表中没有 IPv4 地址的第一段对应的数组，则返回 false
-  if (CIDRlist[ipFirst] == undefined) { return false; }
+// 解析 IPv4 字符串为 32 位无符号整数，非法返回 null
+function parseIPv4(ip) {
+  if (typeof ip !== 'string') { return null; }
+  let normalized = ip.trim();
+  if (normalized.toLowerCase().startsWith('::ffff:')) {
+    normalized = normalized.slice(7);
+  }
+  if (isIP(normalized) !== 4) { return null; }
+  const parts = normalized.split('.');
+  let value = 0;
+  for (const part of parts) {
+    value = ((value << 8) | Number(part)) >>> 0;
+  }
+  return value;
+}
 
-  // 遍历 CIDR 列表中 IPv4 地址的第一段对应的数组
-  for (let item of CIDRlist[ipFirst]) {
-    // 如果 IPv4 地址的后三段二进制数与 CIDR 列表中的二进制数相同，则返回 true
-    if (ipBinary.startsWith(item)) {
+// 解析 CIDR 字符串为 { network, mask, prefix }，非法返回 null
+function parseCIDR(item) {
+  if (typeof item !== 'string') { return null; }
+  const slashIndex = item.indexOf('/');
+  if (slashIndex === -1) { return null; }
+  const ipPart = item.slice(0, slashIndex).trim();
+  const maskPart = item.slice(slashIndex + 1).trim();
+  // 掩码必须是 0-32 的十进制整数（拒绝 "24abc"、"-1"、"33"、空串等）
+  if (!/^(?:[0-9]|[12][0-9]|3[0-2])$/.test(maskPart)) { return null; }
+  const prefix = Number(maskPart);
+  const ipValue = parseIPv4(ipPart);
+  if (ipValue === null) { return null; }
+  const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+  return {
+    network: (ipValue & mask) >>> 0,
+    mask,
+    prefix
+  };
+}
+
+function isInList(ipValue, CIDRlist) {
+  if (!Array.isArray(CIDRlist)) { return false; }
+  for (const item of CIDRlist) {
+    // 跳过热重载前旧格式残留等畸形条目，不抛错
+    if (!item || !Number.isFinite(item.network) || !Number.isFinite(item.mask)) { continue; }
+    if (((ipValue & item.mask) >>> 0) === (item.network >>> 0)) {
       return true;
     }
   }
-
-  // 否则返回 false
   return false;
 }
 
-// 解析 CIDR 字符串
-function parseCIDRstring(item) {
-  // 拆分 CIDR 字符串
-  let [ip, mask] = item.split('/');
-
-  // 将掩码转换为整数
-  mask = parseInt(mask);
-
-  // 拆分 IPv4 地址
-  ip = ip.split('.');
-
-  // 将 IPv4 地址的后三段转换为二进制数
-  let ipBinary = '';
-  ip.forEach((item, index) => {
-    if (index == 0) {
-      return;
-    }
-    ipBinary += parseInt(item).toString(2).padStart(8, '0');
-  });
-
-  // 返回如下内容
-  // IPv4 地址的第一段
-  // 经过裁剪后的后三段二进制数
-  return {
-    ipFirst: parseInt(ip[0]),
-    ipBinary: ipBinary.slice(0, (mask - 8))
-  }
+function addToList(list, cidr) {
+  const exists = list.some((item) => item && item.network === cidr.network && item.mask === cidr.mask);
+  if (!exists) { list.push(cidr); }
 }
 
 export async function run(hazel, core, hold) {
-  let IPV4_REGEXP = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-  let CIDR_REGEXP = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\/(?:3[0-2]|[12]?[0-9])$/;
+  if (!Array.isArray(hold.allowCIDRlist)) { hold.allowCIDRlist = []; }
+  if (!Array.isArray(hold.denyCIDRlist)) { hold.denyCIDRlist = []; }
 
-  // 读取允许的 CIDR 列表
-  core.loadAllowCIDR = function() {
+  // 读取允许的 CIDR 列表。文件缺失/不可读时抛明确错误（启动期就失败，
+  // 而不是带着空列表继续跑）；逐行校验，畸形行 console.warn 后跳过。
+  core.loadAllowCIDR = function () {
+    const mainConfig = hazel.mainConfig || {};
+    if (typeof mainConfig.baseDir !== 'string' || typeof mainConfig.allowCIDRlistDir !== 'string') {
+      throw new Error('Cannot load allow CIDR list: mainConfig.baseDir / allowCIDRlistDir is not configured');
+    }
+    const filePath = join(mainConfig.baseDir, mainConfig.allowCIDRlistDir);
+
     let rawCIDRlist;
     try {
-      rawCIDRlist = readFileSync(join(hazel.mainConfig.baseDir, hazel.mainConfig.allowCIDRlistDir), {encoding: 'utf-8'});
+      rawCIDRlist = readFileSync(filePath, { encoding: 'utf-8' });
     } catch (error) {
-      hazel.emit('error', error);
+      throw new Error(
+        'Failed to read allow CIDR list at ' + filePath + ': ' +
+        ((error && error.message) || String(error)),
+        { cause: error }
+      );
     }
 
-    // 清空之前的 CIDR 列表
-    hold.allowCIDRlist = [];
-
-    // 读取允许的 CIDR 列表
-    rawCIDRlist = rawCIDRlist.split('\n');
-
-    // 对每一个 CIDR 值进行处理
-    for ( let item of rawCIDRlist ) {
-      // 忽略文件中的注释
-      if (item.startsWith('#')) {
-        continue;
+    const parsedList = [];
+    const lines = rawCIDRlist.split(/\r?\n/);
+    lines.forEach((rawLine, index) => {
+      const line = rawLine.trim();
+      if (line === '' || line.startsWith('#')) { return; }
+      const cidr = parseCIDR(line);
+      if (!cidr) {
+        console.warn('Ignoring malformed CIDR at ' + filePath + ':' + (index + 1) + ': ' + line);
+        return;
       }
+      addToList(parsedList, cidr);
+    });
 
-      // 去除空行
-      if (item == '') {
-        continue;
-      }
-
-      // 解析 CIDR 字符串
-      let CIDR = parseCIDRstring( item );
-
-      // 将解析后的 CIDR 字符串添加到 CIDR 列表中
-      if ( typeof hold.allowCIDRlist[CIDR.ipFirst] == 'undefined') {
-        hold.allowCIDRlist[CIDR.ipFirst] = [];
-      }
-      hold.allowCIDRlist[CIDR.ipFirst].push( CIDR.ipBinary );
-    }
+    hold.allowCIDRlist = parsedList;
+    return parsedList.length;
   }
 
-  // 检查 IPv4 地址是否在某个 CIDR 列表中
-  core.checkIP = function(ip) {
-    // 检查是否是一个 IPv4 地址
-    if (!IPV4_REGEXP.test(ip)) { return false; }
-
-    // 拆分 IPv4 地址
-    ip = ip.split('.');
-
-    // 获取 IPv4 地址的第一段
-    let ipFirst = parseInt(ip[0]);
-
-    // 将 IPv4 地址的后三段转换为二进制数
-    let ipBinary = '';
-
-    ipBinary += parseInt(ip[1]).toString(2).padStart(8, '0');
-    ipBinary += parseInt(ip[2]).toString(2).padStart(8, '0');
-    ipBinary += parseInt(ip[3]).toString(2).padStart(8, '0');
-
+  // 检查 IPv4 地址是否在允许 / 禁止列表中，恒返回 [bool, bool]
+  core.checkIP = function (ip) {
+    const ipValue = parseIPv4(ip);
+    if (ipValue === null) {
+      // IPv6 / 畸形地址：不豁免也不拒绝
+      return [false, false];
+    }
     return [
-      isInList(ipFirst, ipBinary, hold.allowCIDRlist),
-      isInList(ipFirst, ipBinary, hold.denyCIDRlist)
+      isInList(ipValue, hold.allowCIDRlist),
+      isInList(ipValue, hold.denyCIDRlist)
     ];
   }
 
-  core.allowCIDR = function(item) {
-    // 检查是否是一个 CIDR 字符串
-    if (!CIDR_REGEXP.test(item)) { return false; }
-
-    // 解析 CIDR 字符串
-    let CIDR = parseCIDRstring(item);
-
-    // 将解析后的 CIDR 字符串添加到 CIDR 列表中
-    if (typeof hold.allowCIDRlist[CIDR.ipFirst] == 'undefined') {
-      hold.allowCIDRlist[CIDR.ipFirst] = [];
-    }
-    hold.allowCIDRlist[CIDR.ipFirst].push(CIDR.ipBinary);
-
+  core.allowCIDR = function (item) {
+    const cidr = parseCIDR(item);
+    if (!cidr) { return false; }
+    if (!Array.isArray(hold.allowCIDRlist)) { hold.allowCIDRlist = []; }
+    addToList(hold.allowCIDRlist, cidr);
     return true;
   }
 
   core.denyCIDR = function (item) {
-    // 检查是否是一个 CIDR 字符串
-    if (!CIDR_REGEXP.test(item)) { return false; }
-
-    // 解析 CIDR 字符串
-    let CIDR = parseCIDRstring(item);
-
-    // 将解析后的 CIDR 字符串添加到 CIDR 列表中
-    if (typeof hold.denyCIDRlist[CIDR.ipFirst] == 'undefined') {
-      hold.denyCIDRlist[CIDR.ipFirst] = [];
-    }
-    hold.denyCIDRlist[CIDR.ipFirst].push(CIDR.ipBinary);
-
+    const cidr = parseCIDR(item);
+    if (!cidr) { return false; }
+    if (!Array.isArray(hold.denyCIDRlist)) { hold.denyCIDRlist = []; }
+    addToList(hold.denyCIDRlist, cidr);
     return true;
   }
 }
