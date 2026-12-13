@@ -1,23 +1,33 @@
 {
-  "name": "csc-main",
-  "description": "A minimal, distraction-free chat application based on Hazel Core and hack.chat.",
+  "name": "etc-main",
+  "description": "ETO-Chat backend, a fork of CrosSt-Chat CSC-main (十字街聊天室后端). A minimal, distraction-free chat application based on Hazel Core and hack.chat.",
   "version": "0.1.0",
   "author": {
-    "name": "Henrize",
-    "email": "mail@henrize.kim"
+    "email": "mail@henrize.kim",
+    "name": "Henrize"
   },
-  "contributors": [],
-  "license": "GNU General Public License v3.0",
+  "contributors": [
+    {
+      "name": "thepiationesl",
+      "url": "https://github.com/thepiationesl"
+    }
+  ],
+  "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git@github.com:CrosSt-Chat/CSC-main.git"
+    "url": "https://github.com/thepiationesl/ETC-main"
   },
   "main": "./main.js",
   "type": "module",
+  "scripts": {
+    "start": "node main.js",
+    "test": "node test/smoke.mjs",
+    "check": "node --input-type=commonjs -e \"const fs=require('fs'),cp=require('child_process'),path=require('path');let bad=0,count=0;const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){if(e.name==='node_modules'||e.name==='.git')continue;const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(/\\.(js|mjs|cjs)$/.test(e.name)){count++;const r=cp.spawnSync(process.execPath,['--check',p],{stdio:'inherit'});if(r.status!==0){bad++;console.error('check failed:',p)}}}};walk('.');console.log('checked '+count+' files, '+bad+' failed');process.exit(bad?1:0)\""
+  },
   "dependencies": {
     "ws": "^8.12.0"
   },
   "engines": {
-    "node": ">= 16.x.x"
+    "node": ">=18"
   }
 }
